@@ -144,31 +144,41 @@ function computeHomography() {
 }
 
 function processLoop() {
-  if (video.readyState >= video.HAVE_CURRENT_DATA) {
-    ctxCam.drawImage(video, 0, 0, canvasCam.width, canvasCam.height);
-
-    points.forEach((pt, idx) => {
-      ctxCam.beginPath();
-      ctxCam.arc(pt.x, pt.y, 12, 0, Math.PI * 2);
-      ctxCam.fillStyle = '#ef4444';
-      ctxCam.fill();
-      ctxCam.fillStyle = '#fff';
-      ctxCam.font = 'bold 18px sans-serif';
-      ctxCam.fillText(idx + 1, pt.x + 15, pt.y + 6);
-    });
-
-    if (cvReady && perspectiveMatrix) {
-      let src = cv.imread(canvasCam);
-      let dst = new cv.Mat();
-      cv.warpPerspective(src, dst, perspectiveMatrix, new cv.Size(WARP_SIZE, WARP_SIZE));
-      cv.imshow('canvasWarp', dst);
-      drawOverlayGrid();
-      src.delete();
-      dst.delete();
-    }
+  if (video.videoWidth && video.videoHeight && canvasCam.width !== video.videoWidth) {
+    canvasCam.width = video.videoWidth;
+    canvasCam.height = video.videoHeight;
   }
+
+  ctxCam.clearRect(0, 0, canvasCam.width, canvasCam.height);
+
+  points.forEach((pt, idx) => {
+    ctxCam.beginPath();
+    ctxCam.arc(pt.x, pt.y, 12, 0, Math.PI * 2);
+    ctxCam.fillStyle = '#ef4444';
+    ctxCam.fill();
+    ctxCam.fillStyle = '#fff';
+    ctxCam.font = 'bold 18px sans-serif';
+    ctxCam.fillText(idx + 1, pt.x + 15, pt.y + 6);
+  });
+
+  if (cvReady && perspectiveMatrix && video.readyState >= 2) {
+    let tempCanvas = document.createElement('canvas');
+    tempCanvas.width = canvasCam.width;
+    tempCanvas.height = canvasCam.height;
+    tempCanvas.getContext('2d').drawImage(video, 0, 0, tempCanvas.width, tempCanvas.height);
+
+    let src = cv.imread(tempCanvas);
+    let dst = new cv.Mat();
+    cv.warpPerspective(src, dst, perspectiveMatrix, new cv.Size(WARP_SIZE, WARP_SIZE));
+    cv.imshow('canvasWarp', dst);
+    drawOverlayGrid();
+    src.delete();
+    dst.delete();
+  }
+
   requestAnimationFrame(processLoop);
 }
+
 
 function drawOverlayGrid() {
   ctxWarp.strokeStyle = 'rgba(56, 189, 248, 0.45)';
