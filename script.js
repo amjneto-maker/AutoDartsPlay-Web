@@ -11,6 +11,7 @@ const btnDetect = document.getElementById('btnDetect');
 const btnClearScore = document.getElementById('btnClearScore');
 
 let cvReady = false;
+let loopStarted = false;
 let points = [];
 let perspectiveMatrix = null;
 let baseGrayMat = null;
@@ -20,12 +21,11 @@ const WARP_SIZE = 500;
 const CENTER = WARP_SIZE / 2;
 const BOARD_RADIUS = 220;
 
-const SECTORS = new Array(
+const SECTORS = [
   20, 1, 18, 4, 13, 6, 10, 15, 2, 17,
   3, 19, 7, 16, 8, 11, 14, 9, 12, 5
-);
+];
 
-// Inicia a câmera imediatamente ao carregar a página
 window.addEventListener('DOMContentLoaded', startCamera);
 
 function onOpenCvReady() {
@@ -58,21 +58,48 @@ async function startCamera() {
       video: { facingMode: { ideal: "environment" } },
       audio: false
     });
-    video.srcObject = stream;
-    video.setAttribute("playsinline", true);
-    await video.play();
+    attachStream(stream);
   } catch (err) {
     try {
       const fallbackStream = await navigator.mediaDevices.getUserMedia({
         video: true,
         audio: false
       });
-      video.srcObject = fallbackStream;
-      video.setAttribute("playsinline", true);
-      await video.play();
+      attachStream(fallbackStream);
     } catch (finalErr) {
       statusEl.textContent = "Erro na câmera: " + finalErr.message;
     }
+  }
+}
+
+async function attachStream(stream) {
+  video.srcObject = stream;
+  video.setAttribute("playsinline", true);
+  video.muted = true;
+  await video.play();
+
+  video.onloadedmetadata = () => {
+    if (video.videoWidth && video.videoHeight) {
+      canvasCam.width = video.videoWidth;
+      canvasCam.height = video.videoHeight;
+    }
+    iniciarLoop();
+  };
+
+  if (video.readyState >= 2) {
+    if (video.videoWidth && video.videoHeight) {
+      canvasCam.width = video.videoWidth;
+      canvasCam.height = video.videoHeight;
+    }
+    iniciarLoop();
+  }
+}
+
+function iniciarLoop() {
+  if (!loopStarted) {
+    loopStarted = true;
+    updateStatus();
+    requestAnimationFrame(processLoop);
   }
 }
 
@@ -117,17 +144,17 @@ function computeHomography() {
 }
 
 function processLoop() {
-  if (video.readyState === video.HAVE_ENOUGH_DATA) {
+  if (video.readyState >= video.HAVE_CURRENT_DATA) {
     ctxCam.drawImage(video, 0, 0, canvasCam.width, canvasCam.height);
 
     points.forEach((pt, idx) => {
       ctxCam.beginPath();
-      ctxCam.arc(pt.x, pt.y, 10, 0, Math.PI * 2);
+      ctxCam.arc(pt.x, pt.y, 12, 0, Math.PI * 2);
       ctxCam.fillStyle = '#ef4444';
       ctxCam.fill();
       ctxCam.fillStyle = '#fff';
-      ctxCam.font = 'bold 16px sans-serif';
-      ctxCam.fillText(idx + 1, pt.x + 14, pt.y + 6);
+      ctxCam.font = 'bold 18px sans-serif';
+      ctxCam.fillText(idx + 1, pt.x + 15, pt.y + 6);
     });
 
     if (cvReady && perspectiveMatrix) {
@@ -147,7 +174,7 @@ function drawOverlayGrid() {
   ctxWarp.strokeStyle = 'rgba(56, 189, 248, 0.45)';
   ctxWarp.lineWidth = 1;
 
-  const ratios = new Array(0.037, 0.094, 0.582, 0.629, 0.953, 1.0);
+  const ratios = [0.037, 0.094, 0.582, 0.629, 0.953, 1.0];
   ratios.forEach(r => {
     ctxWarp.beginPath();
     ctxWarp.arc(CENTER, CENTER, BOARD_RADIUS * r, 0, Math.PI * 2);
