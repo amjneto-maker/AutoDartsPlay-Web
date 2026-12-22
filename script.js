@@ -54,20 +54,22 @@ function updateStatus() {
 
 async function startCamera() {
   try {
-    // Tenta câmera traseira (ideal para celular)
     const stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: { ideal: "environment" } },
       audio: false
     });
     video.srcObject = stream;
+    video.setAttribute("playsinline", true);
+    await video.play();
   } catch (err) {
-    // Fallback: usa qualquer webcam conectada (PC/Notebook)
     try {
       const fallbackStream = await navigator.mediaDevices.getUserMedia({
         video: true,
         audio: false
       });
       video.srcObject = fallbackStream;
+      video.setAttribute("playsinline", true);
+      await video.play();
     } catch (finalErr) {
       statusEl.textContent = "Erro na câmera: " + finalErr.message;
     }
