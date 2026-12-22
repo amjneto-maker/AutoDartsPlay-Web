@@ -53,7 +53,10 @@
     </div>
   </main>
 
-  <video id="video" autoplay playsinline muted></video>
+  <div class="canvas-wrapper" style="position: relative;">
+  <video id="videoInput" autoplay playsinline muted style="width: 100%; display: block;"></video>
+  <canvas id="canvasCam" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%;"></canvas>
+  </div>
   <script src="script.js"></script>
   <script async src="https://opencv.org" onload="onOpenCvReady()"></script>
 </body>
