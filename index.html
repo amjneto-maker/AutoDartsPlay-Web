@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>AutoDarts Web - Protótipo</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>AutoDarts Web</h1>
+    <div id="status" class="status-badge">Iniciando câmera...</div>
+  </header>
+
+  <main>
+    <div class="canvas-grid">
+      <div class="card">
+        <h3>1. Câmera (Clique nos 4 pontos da borda externa)</h3>
+        <p class="hint">Ordem: <b>1º Topo (20)</b> &rarr; <b>2º Direita (6)</b> &rarr; <b>3º Base (3)</b> &rarr; <b>4º Esquerda (11)</b></p>
+        <div class="canvas-wrapper">
+          <canvas id="canvasCam"></canvas>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>2. Visão Calibrada & Detecção</h3>
+        <div class="canvas-wrapper">
+          <canvas id="canvasWarp" width="500" height="500"></canvas>
+        </div>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button id="btnReset" class="btn secondary">Limpar Pontos</button>
+      <button id="btnBase" class="btn primary" disabled>Salvar Fundo Limpo</button>
+      <button id="btnDetect" class="btn success" disabled>Detectar Dardo</button>
+    </div>
+
+    <div class="score-panel">
+      <div class="score-box">
+        <span>Último Arremesso</span>
+        <strong id="lastThrow">--</strong>
+      </div>
+      <div class="score-box">
+        <span>Pontos</span>
+        <strong id="lastPoints">0</strong>
+      </div>
+      <div class="score-box">
+        <span>Total da Rodada</span>
+        <strong id="totalPoints">0</strong>
+      </div>
+      <button id="btnClearScore" class="btn danger">Zerar Placar</button>
+    </div>
+  </main>
+
+  <video id="videoInput" playsinline autoplay muted style="display:none;"></video>
+  <script src="script.js"></script>
+  <script async src="https://opencv.org" onload="onOpenCvReady()"></script>
+</body>
+</html>
