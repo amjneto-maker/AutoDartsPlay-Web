@@ -69,7 +69,6 @@ function onOpenCvReady() {
   updateStatus();
 }
 
-// Status exclusivo da Câmera / Calibração (fica no topo direito)
 function updateCameraStatus() {
   if (!camStatusEl) return;
   if (cameraErrorMsg) {
@@ -94,7 +93,6 @@ function updateCameraStatus() {
   }
 }
 
-// Status exclusivo do Andamento do Jogo (fica abaixo do placar)
 function updateStatus(customText = null, type = 'ready') {
   updateCameraStatus();
   if (customText) {
@@ -133,9 +131,7 @@ async function attachStream(stream) {
 
   try {
     await video.play();
-  } catch (e) {
-    // Alguns navegadores já iniciam com autoplay
-  }
+  } catch (e) {}
 
   if (!loopStarted) {
     loopStarted = true;
@@ -588,20 +584,46 @@ function calculateDartScore(x, y) {
   return { label: `${baseNumber}`, score: baseNumber, isDouble: false };
 }
 
-// --- LÓGICA DO PLACAR (501 / 301 / LIVRE) ---
+// --- LÓGICA DO PLACAR E MOBILE ACCORDION ---
 
 let playerTurnHistory = [[], []];
+
+function toggleMobileHistory(playerIdx) {
+  if (window.innerWidth > 768) return;
+  const drawer = document.getElementById(playerIdx === 0 ? 'p1MobileDrawer' : 'p2MobileDrawer');
+  const chevron = document.getElementById(playerIdx === 0 ? 'p1Chevron' : 'p2Chevron');
+  const isOpen = drawer.classList.toggle('open');
+  chevron.classList.toggle('open', isOpen);
+}
+
+function syncPlayerInputs(playerIdx, field, val) {
+  const prefix = playerIdx === 0 ? 'p1' : 'p2';
+  if (field === 'name') {
+    document.getElementById(`${prefix}NameInput`).value = val;
+    document.getElementById(`${prefix}NameInputMob`).value = val;
+  } else if (field === 'color') {
+    document.getElementById(`${prefix}ColorInput`).value = val;
+    document.getElementById(`${prefix}ColorInputMob`).value = val;
+  }
+  updatePlayerAppearance();
+  updateStatus();
+}
 
 function loadPlayerAvatar(playerIdx, event) {
   const file = event.target.files[0];
   if (!file) return;
   const reader = new FileReader();
   reader.onload = function(e) {
-    const img = document.getElementById(playerIdx === 0 ? 'p1AvatarImg' : 'p2AvatarImg');
-    const ph = document.getElementById(playerIdx === 0 ? 'p1AvatarPlaceholder' : 'p2AvatarPlaceholder');
-    img.src = e.target.result;
-    img.style.display = 'block';
-    ph.style.display = 'none';
+    const prefix = playerIdx === 0 ? 'p1' : 'p2';
+    ['', 'Mob'].forEach(suffix => {
+      const img = document.getElementById(`${prefix}AvatarImg${suffix}`);
+      const ph = document.getElementById(`${prefix}AvatarPlaceholder${suffix}`);
+      if (img && ph) {
+        img.src = e.target.result;
+        img.style.display = 'block';
+        ph.style.display = 'none';
+      }
+    });
   };
   reader.readAsDataURL(file);
 }
@@ -615,11 +637,17 @@ function updatePlayerAppearance() {
   document.getElementById('p1NameTop').textContent = p1Name;
   document.getElementById('p2NameTop').textContent = p2Name;
 
-  document.getElementById('p1NameInput').style.color = p1Color;
-  document.getElementById('p2NameInput').style.color = p2Color;
+  ['p1NameInput', 'p1NameInputMob'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.style.color = p1Color;
+  });
+  ['p2NameInput', 'p2NameInputMob'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.style.color = p2Color;
+  });
 
-  document.querySelector('#p1HistoryPanel .avatar-circle').style.borderColor = p1Color;
-  document.querySelector('#p2HistoryPanel .avatar-circle').style.borderColor = p2Color;
+  document.querySelectorAll('#p1HistoryPanel .avatar-circle, #p1MobileDrawer .avatar-circle').forEach(el => el.style.borderColor = p1Color);
+  document.querySelectorAll('#p2HistoryPanel .avatar-circle, #p2MobileDrawer .avatar-circle').forEach(el => el.style.borderColor = p2Color);
 
   document.getElementById('p1Score').style.color = p1Color;
   document.getElementById('p2Score').style.color = p2Color;
@@ -644,7 +672,7 @@ function initGame() {
   playerTurnHistory = [[], []];
 
   const isSingle = numPlayers === 1;
-  document.getElementById('p2Card').classList.toggle('hidden-player', isSingle);
+  document.getElementById('p2Block').classList.toggle('hidden-player', isSingle);
   document.getElementById('p2DartsGroup').classList.toggle('hidden-player', isSingle);
   document.getElementById('p2HistoryPanel').classList.toggle('hidden-player', isSingle);
 
@@ -722,30 +750,38 @@ function updateScoreUI() {
   document.getElementById('p1Score').textContent = scores[0];
   document.getElementById('p2Score').textContent = scores[1];
 
+  const sum = currentTurnDarts.reduce((acc, d) => acc + d.score, 0);
+  document.getElementById('turnSum').textContent = sum;
+
   for (let p = 0; p < 2; p++) {
     const prefix = p === 0 ? 'p1' : 'p2';
     for (let i = 0; i < 3; i++) {
-      const slot = document.getElementById(`${prefix}Dart${i + 1}`);
-      if (currentPlayer === p && currentTurnDarts[i]) {
-        slot.textContent = `Dardo ${i + 1}: ${currentTurnDarts[i].label}`;
-      } else {
-        slot.textContent = `Dardo ${i + 1}: --`;
-      }
+      const text = (currentPlayer === p && currentTurnDarts[i])
+        ? `Dardo ${i + 1}: ${currentTurnDarts[i].label}`
+        : `Dardo ${i + 1}: --`;
+
+      const slotDesk = document.getElementById(`${prefix}Dart${i + 1}`);
+      const slotMob = document.getElementById(`${prefix}Dart${i + 1}Mob`);
+      if (slotDesk) slotDesk.textContent = text;
+      if (slotMob) slotMob.textContent = text;
     }
 
-    const histBox = document.getElementById(`${prefix}HistoryList`);
-    const list = playerTurnHistory[p];
-    if (list.length === 0) {
-      histBox.innerHTML = '<div class="history-empty">Histórico de lançamentos</div>';
-    } else {
-      histBox.innerHTML = list.map((item, idx) =>
-        `<div class="history-item"><span>R${list.length - idx}:</span><span>${item}</span></div>`
-      ).join('');
+    const mobSumEl = document.getElementById(`${prefix}TurnSumMob`);
+    if (mobSumEl) {
+      mobSumEl.textContent = currentPlayer === p ? sum : 0;
     }
+
+    const list = playerTurnHistory[p];
+    const htmlHist = list.length === 0
+      ? '<div class="history-empty">Histórico de lançamentos</div>'
+      : list.map((item, idx) => `<div class="history-item"><span>R${list.length - idx}:</span><span>${item}</span></div>`).join('');
+
+    const histDesk = document.getElementById(`${prefix}HistoryList`);
+    const histMob = document.getElementById(`${prefix}HistoryListMob`);
+    if (histDesk) histDesk.innerHTML = htmlHist;
+    if (histMob) histMob.innerHTML = htmlHist;
   }
 
-  const sum = currentTurnDarts.reduce((acc, d) => acc + d.score, 0);
-  document.getElementById('turnSum').textContent = sum;
   updatePlayerAppearance();
 }
 
