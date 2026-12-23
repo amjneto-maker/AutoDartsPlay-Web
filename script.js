@@ -35,7 +35,7 @@ let detectedTips = [];
 let gameMode = '501';
 let numPlayers = 1;
 let currentPlayer = 0;
-let scores = new Array(501, 501);
+let scores = [501, 501];
 let turnStartScore = 501;
 let currentTurnDarts = [];
 let historyStack = [];
@@ -100,7 +100,7 @@ async function startCamera() {
       const fallback = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
       attachStream(fallback);
     } catch (e) {
-      updateStatus('Erro na câmera: ' + e.message, 'busy');
+      updateStatus('Dispositivo não encontrado: ' + e.message, 'busy');
     }
   }
 }
@@ -108,6 +108,7 @@ async function startCamera() {
 async function attachStream(stream) {
   video.srcObject = stream;
   await video.play();
+  updateStatus();
   if (!loopStarted) {
     loopStarted = true;
     requestAnimationFrame(processLoop);
@@ -143,9 +144,8 @@ function getCanvasCoordinates(e) {
 canvasCam.addEventListener('pointerdown', (e) => {
   const pos = getCanvasCoordinates(e);
 
-  // Verifica se clicou/tocou perto de algum ponto já existente (raio de 35px para facilitar no dedo)
   for (let i = 0; i < points.length; i++) {
-    const pt = points.at(i);
+    const pt = points[i];
     if (Math.hypot(pos.x - pt.x, pos.y - pt.y) < 35) {
       draggingPointIndex = i;
       canvasCam.setPointerCapture(e.pointerId);
@@ -153,7 +153,6 @@ canvasCam.addEventListener('pointerdown', (e) => {
     }
   }
 
-  // Se ainda não marcou os 4 pontos, cria um novo
   if (points.length < 4) {
     points.push(pos);
     if (points.length === 4 && cvReady) {
@@ -169,7 +168,6 @@ canvasCam.addEventListener('pointermove', (e) => {
   const pos = getCanvasCoordinates(e);
   points[draggingPointIndex] = pos;
 
-  // Recalcula a perspectiva ao vivo enquanto você arrasta o ponto
   if (points.length === 4 && cvReady) {
     computeHomography();
   }
@@ -181,7 +179,6 @@ canvasCam.addEventListener('pointerup', (e) => {
     canvasCam.releasePointerCapture(e.pointerId);
   }
 });
-
 
 function computeHomography() {
   const srcCoords = cv.matFromArray(4, 1, cv.CV_32FC2, [
@@ -234,7 +231,7 @@ function processLoop() {
     let dst = new cv.Mat();
     cv.warpPerspective(src, dst, perspectiveMatrix, new cv.Size(WARP_SIZE, WARP_SIZE));
 
-    // Guarda o frame limpo antes de desenhar grade e bolinhas verdes
+    // Guarda o frame puro antes de desenhar as linhas azuis e bolinhas verdes
     if (latestCleanWarp) latestCleanWarp.delete();
     latestCleanWarp = dst.clone();
 
@@ -315,7 +312,6 @@ btnDetect.addEventListener('click', () => {
   currentGray.delete();
 });
 
-// Verifica se ainda existe algum dardo cravado no alvo
 function hasDartsOnBoard(currentGray, threshVal) {
   let diff = new cv.Mat();
   let thresh = new cv.Mat();
@@ -386,7 +382,6 @@ function runAutoDetection(currentRgbaMat) {
 
       const dartsStillThere = hasDartsOnBoard(currentGray, threshVal);
 
-      // Se havia dardos no turno e agora o alvo ficou limpo -> avança automaticamente!
       if (!dartsStillThere && currentTurnDarts.length > 0) {
         if (cleanBoardMat) cleanBoardMat.delete();
         if (baseGrayMat) baseGrayMat.delete();
@@ -562,10 +557,10 @@ function calculateDartScore(x, y) {
 
 // --- LÓGICA DO PLACAR (501 / 301 / LIVRE) ---
 
-let playerTurnHistory = new Array(new Array(), new Array());
+let playerTurnHistory = [[], []];
 
 function loadPlayerAvatar(playerIdx, event) {
-  const file = event.target.files.item(0);
+  const file = event.target.files[0];
   if (!file) return;
   const reader = new FileReader();
   reader.onload = function(e) {
@@ -608,12 +603,12 @@ function initGame() {
   numPlayers = parseInt(playerCountEl.value, 10);
   currentPlayer = 0;
   const startVal = gameMode === 'free' ? 0 : parseInt(gameMode, 10);
-  scores = new Array(startVal, startVal);
+  scores = [startVal, startVal];
   turnStartScore = startVal;
-  currentTurnDarts = new Array();
-  detectedTips = new Array();
-  historyStack = new Array();
-  playerTurnHistory = new Array(new Array(), new Array());
+  currentTurnDarts = [];
+  detectedTips = [];
+  historyStack = [];
+  playerTurnHistory = [[], []];
 
   const isSingle = numPlayers === 1;
   document.getElementById('p2Card').classList.toggle('hidden-player', isSingle);
@@ -628,19 +623,19 @@ function initGame() {
 function registerThrow(result) {
   historyStack.push({
     player: currentPlayer,
-    scores: new Array(scores.at(0), scores.at(1)),
+    scores: [scores[0], scores[1]],
     darts: [...currentTurnDarts],
     tips: detectedTips.map(t => ({ x: t.x, y: t.y })),
-    pHistory: new Array([...playerTurnHistory.at(0)], [...playerTurnHistory.at(1)])
+    pHistory: [[...playerTurnHistory[0]], [...playerTurnHistory[1]]]
   });
   btnUndo.disabled = false;
 
   currentTurnDarts.push(result);
 
   if (gameMode === 'free') {
-    scores[currentPlayer] = scores.at(currentPlayer) + result.score;
+    scores[currentPlayer] = scores[currentPlayer] + result.score;
   } else {
-    let remaining = scores.at(currentPlayer) - result.score;
+    let remaining = scores[currentPlayer] - result.score;
     if (remaining < 0 || remaining === 1 || (remaining === 0 && !result.isDouble)) {
       scores[currentPlayer] = turnStartScore;
       while (currentTurnDarts.length < 3) {
@@ -672,41 +667,41 @@ function registerThrow(result) {
 }
 
 function saveCompletedTurnToHistory(isBust) {
-  const labels = currentTurnDarts.map(d => d.label.split(' ').at(0));
+  const labels = currentTurnDarts.map(d => d.label.split(' ')[0]);
   const totalTurn = isBust ? 0 : currentTurnDarts.reduce((acc, d) => acc + d.score, 0);
   const entryText = `${labels.join(' - ')} = ${isBust ? 'BUST (0)' : totalTurn}`;
-  playerTurnHistory.at(currentPlayer).unshift(entryText);
+  playerTurnHistory[currentPlayer].unshift(entryText);
 }
 
 function nextTurn() {
-  currentTurnDarts = new Array();
-  detectedTips = new Array();
+  currentTurnDarts = [];
+  detectedTips = [];
   if (numPlayers === 2) {
     currentPlayer = currentPlayer === 0 ? 1 : 0;
   }
-  turnStartScore = scores.at(currentPlayer);
+  turnStartScore = scores[currentPlayer];
   updateScoreUI();
   updatePlayerAppearance();
   updateStatus();
 }
 
 function updateScoreUI() {
-  document.getElementById('p1Score').textContent = scores.at(0);
-  document.getElementById('p2Score').textContent = scores.at(1);
+  document.getElementById('p1Score').textContent = scores[0];
+  document.getElementById('p2Score').textContent = scores[1];
 
   for (let p = 0; p < 2; p++) {
     const prefix = p === 0 ? 'p1' : 'p2';
     for (let i = 0; i < 3; i++) {
       const slot = document.getElementById(`${prefix}Dart${i + 1}`);
-      if (currentPlayer === p && currentTurnDarts.at(i)) {
-        slot.textContent = `Dardo ${i + 1}: ${currentTurnDarts.at(i).label}`;
+      if (currentPlayer === p && currentTurnDarts[i]) {
+        slot.textContent = `Dardo ${i + 1}: ${currentTurnDarts[i].label}`;
       } else {
         slot.textContent = `Dardo ${i + 1}: --`;
       }
     }
 
     const histBox = document.getElementById(`${prefix}HistoryList`);
-    const list = playerTurnHistory.at(p);
+    const list = playerTurnHistory[p];
     if (list.length === 0) {
       histBox.innerHTML = '<div class="history-empty">Histórico de lançamentos</div>';
     } else {
@@ -733,7 +728,6 @@ btnUndo.addEventListener('click', () => {
   updateScoreUI();
   updateStatus('Último dardo desfeito.');
 });
-
 
 btnNewGame.addEventListener('click', initGame);
 
@@ -797,7 +791,6 @@ function manualHit(baseNum, mult) {
   registerThrow(result);
   setMultiplier(1);
 
-  // Se completou os 3 dardos manuais (e o jogo não acabou), inicia a próxima rodada em 1.2s
   if (currentTurnDarts.length === 3 && scores[currentPlayer] !== 0) {
     setTimeout(() => {
       if (currentTurnDarts.length === 3) {
@@ -806,4 +799,3 @@ function manualHit(baseNum, mult) {
     }, 1200);
   }
 }
-
