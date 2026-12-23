@@ -584,16 +584,16 @@ function calculateDartScore(x, y) {
   return { label: `${baseNumber}`, score: baseNumber, isDouble: false };
 }
 
-// --- LÓGICA DO PLACAR E MOBILE ACCORDION ---
+// --- LÓGICA DO PLACAR E ABA CLICÁVEL MOBILE ---
 
 let playerTurnHistory = [[], []];
 
-function toggleMobileHistory(playerIdx) {
+function toggleScoreHistory(playerIdx) {
   if (window.innerWidth > 768) return;
-  const drawer = document.getElementById(playerIdx === 0 ? 'p1MobileDrawer' : 'p2MobileDrawer');
-  const chevron = document.getElementById(playerIdx === 0 ? 'p1Chevron' : 'p2Chevron');
+  const drawer = document.getElementById(playerIdx === 0 ? 'p1Drawer' : 'p2Drawer');
+  const arrow = document.getElementById(playerIdx === 0 ? 'p1Chevron' : 'p2Chevron');
   const isOpen = drawer.classList.toggle('open');
-  chevron.classList.toggle('open', isOpen);
+  arrow.classList.toggle('open', isOpen);
 }
 
 function syncPlayerInputs(playerIdx, field, val) {
@@ -646,8 +646,8 @@ function updatePlayerAppearance() {
     if (el) el.style.color = p2Color;
   });
 
-  document.querySelectorAll('#p1HistoryPanel .avatar-circle, #p1MobileDrawer .avatar-circle').forEach(el => el.style.borderColor = p1Color);
-  document.querySelectorAll('#p2HistoryPanel .avatar-circle, #p2MobileDrawer .avatar-circle').forEach(el => el.style.borderColor = p2Color);
+  document.querySelectorAll('#p1HistoryPanel .avatar-circle, #p1Drawer .avatar-circle').forEach(el => el.style.borderColor = p1Color);
+  document.querySelectorAll('#p2HistoryPanel .avatar-circle, #p2Drawer .avatar-circle').forEach(el => el.style.borderColor = p2Color);
 
   document.getElementById('p1Score').style.color = p1Color;
   document.getElementById('p2Score').style.color = p2Color;
@@ -673,8 +673,13 @@ function initGame() {
 
   const isSingle = numPlayers === 1;
   document.getElementById('p2Block').classList.toggle('hidden-player', isSingle);
-  document.getElementById('p2DartsGroup').classList.toggle('hidden-player', isSingle);
   document.getElementById('p2HistoryPanel').classList.toggle('hidden-player', isSingle);
+
+  // Garante que as gavetas mobile comecem fechadas
+  document.getElementById('p1Drawer').classList.remove('open');
+  document.getElementById('p2Drawer').classList.remove('open');
+  document.getElementById('p1Chevron').classList.remove('open');
+  document.getElementById('p2Chevron').classList.remove('open');
 
   updateScoreUI();
   updatePlayerAppearance();
@@ -756,19 +761,17 @@ function updateScoreUI() {
   for (let p = 0; p < 2; p++) {
     const prefix = p === 0 ? 'p1' : 'p2';
     for (let i = 0; i < 3; i++) {
-      const text = (currentPlayer === p && currentTurnDarts[i])
-        ? `Dardo ${i + 1}: ${currentTurnDarts[i].label}`
-        : `Dardo ${i + 1}: --`;
-
-      const slotDesk = document.getElementById(`${prefix}Dart${i + 1}`);
-      const slotMob = document.getElementById(`${prefix}Dart${i + 1}Mob`);
-      if (slotDesk) slotDesk.textContent = text;
-      if (slotMob) slotMob.textContent = text;
+      const slot = document.getElementById(`${prefix}Dart${i + 1}`);
+      if (slot) {
+        slot.textContent = (currentPlayer === p && currentTurnDarts[i])
+          ? `Dardo ${i + 1}: ${currentTurnDarts[i].label}`
+          : `Dardo ${i + 1}: --`;
+      }
     }
 
-    const mobSumEl = document.getElementById(`${prefix}TurnSumMob`);
-    if (mobSumEl) {
-      mobSumEl.textContent = currentPlayer === p ? sum : 0;
+    const sumEl = document.getElementById(`${prefix}TurnSum`);
+    if (sumEl) {
+      sumEl.textContent = currentPlayer === p ? sum : 0;
     }
 
     const list = playerTurnHistory[p];
