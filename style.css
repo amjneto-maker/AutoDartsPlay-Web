@@ -75,6 +75,11 @@ select {
   margin-left: auto;
 }
 
+/* Abas mobile ocultas no PC */
+.mobile-view-tabs {
+  display: none;
+}
+
 .canvas-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
@@ -367,6 +372,40 @@ canvas {
    LAYOUT EXCLUSIVO MOBILE (<= 768px)
    ========================================================= */
 @media (max-width: 768px) {
+  /* Tela única para Câmera e Visão Calibrada com alternância automática */
+  .mobile-view-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  .view-tab {
+    background: #1e293b;
+    color: #94a3b8;
+    border: 1px solid #334155;
+    padding: 9px 10px;
+    border-radius: 8px;
+    font-size: 0.85rem;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .view-tab.active {
+    background: #2563eb;
+    color: #ffffff;
+    border-color: #60a5fa;
+  }
+
+  .canvas-grid {
+    grid-template-columns: 1fr;
+    margin-bottom: 10px;
+  }
+
+  .mobile-hidden-view {
+    display: none !important;
+  }
+
   .scoreboard {
     grid-template-columns: 1fr;
     gap: 14px;
@@ -379,7 +418,6 @@ canvas {
     border: 1px solid #334155;
   }
 
-  /* SCORE clicável com seta no canto direito */
   .player-card {
     cursor: pointer;
     user-select: none;
@@ -411,7 +449,6 @@ canvas {
     color: #38bdf8;
   }
 
-  /* Aba de histórico: fechada por padrão, abre SÓ ao clicar no SCORE */
   .score-drawer {
     display: none;
     flex-direction: column;
@@ -431,7 +468,6 @@ canvas {
     max-height: 150px;
   }
 
-  /* Sequência de 3 dardos + Somatório de cada jogador */
   .player-turn-box {
     width: 100%;
     gap: 8px;
@@ -462,7 +498,6 @@ canvas {
     margin-left: 4px;
   }
 
-  /* No mobile, os painéis laterais desktop somem e fica apenas o teclado por último */
   .player-side-panel,
   .turn-total-center {
     display: none !important;
