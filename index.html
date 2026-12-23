@@ -37,8 +37,15 @@
       <button id="btnNewGame" class="btn primary small">Novo Jogo</button>
     </div>
 
+    <!-- Abas de alternância (visível apenas no mobile) -->
+    <div class="mobile-view-tabs">
+      <button id="tabCamBtn" class="view-tab active" onclick="setMobileCanvasView('cam')">1. Câmera (Calibrar)</button>
+      <button id="tabWarpBtn" class="view-tab" onclick="setMobileCanvasView('warp')">2. Alvo Calibrado</button>
+    </div>
+
+    <!-- Quadros de Câmera e Visão Calibrada (Lado a lado no PC; unificado com alternância no Mobile) -->
     <div class="canvas-grid">
-      <div class="card">
+      <div id="camCard" class="card">
         <h3>1. Câmera (Marque 4 pontos na borda externa)</h3>
         <p class="hint">Ordem: <strong>1º Topo (20)</strong> → <strong>2º Direita (6)</strong> → <strong>3º Base (3)</strong> → <strong>4º Esquerda (11)</strong></p>
         <div class="canvas-wrapper">
@@ -46,7 +53,7 @@
         </div>
       </div>
 
-      <div class="card">
+      <div id="warpCard" class="card mobile-hidden-view">
         <h3>2. Visão Calibrada & Ponta Detectada</h3>
         <p class="hint">O ponto verde indica exatamente onde a ponta foi registrada.</p>
         <div class="canvas-wrapper">
@@ -62,7 +69,7 @@
       <button id="btnUndo" class="btn warning" disabled>Desfazer Dardo</button>
     </div>
 
-    <!-- Placar Principal (Unificado e limpo: sem elementos duplicados) -->
+    <!-- Placar Principal -->
     <div class="scoreboard">
       <!-- Bloco Jogador 1 -->
       <div id="p1Block" class="player-block">
