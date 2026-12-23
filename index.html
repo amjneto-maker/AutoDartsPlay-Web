@@ -2,28 +2,53 @@
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>AutoDarts Web - Protótipo</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AutoDarts Web - Pro</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+
   <header>
     <h1>AutoDarts Web</h1>
     <div id="status" class="status-badge">Iniciando câmera...</div>
   </header>
 
   <main>
+    <video id="videoInput" autoplay playsinline muted style="display: none;"></video>
+
+    <!-- Configuração Rápida de Jogo -->
+    <div class="game-setup">
+      <select id="gameMode">
+        <option value="501">Modo 501</option>
+        <option value="301">Modo 301</option>
+        <option value="free">Treino Livre</option>
+      </select>
+      <select id="playerCount">
+        <option value="1">1 Jogador</option>
+        <option value="2">2 Jogadores</option>
+      </select>
+      <label class="toggle-auto">
+        <input type="checkbox" id="autoDetectToggle" checked>
+        Detecção Automática
+      </label>
+      <label class="slider-box">
+        Sensibilidade: <input type="range" id="sensitivitySlider" min="25" max="90" value="55">
+      </label>
+      <button id="btnNewGame" class="btn primary small">Novo Jogo</button>
+    </div>
+
     <div class="canvas-grid">
       <div class="card">
-        <h3>1. Câmera (Clique nos 4 pontos da borda externa)</h3>
-        <p class="hint">Ordem: <b>1º Topo (20)</b> &rarr; <b>2º Direita (6)</b> &rarr; <b>3º Base (3)</b> &rarr; <b>4º Esquerda (11)</b></p>
+        <h3>1. Câmera (Marque 4 pontos na borda externa)</h3>
+        <p class="hint">Ordem: <strong>1º Topo (20)</strong> → <strong>2º Direita (6)</strong> → <strong>3º Base (3)</strong> → <strong>4º Esquerda (11)</strong></p>
         <div class="canvas-wrapper">
           <canvas id="canvasCam"></canvas>
         </div>
       </div>
 
       <div class="card">
-        <h3>2. Visão Calibrada & Detecção</h3>
+        <h3>2. Visão Calibrada & Ponta Detectada</h3>
+        <p class="hint">O ponto verde indica exatamente onde a ponta foi registrada.</p>
         <div class="canvas-wrapper">
           <canvas id="canvasWarp" width="500" height="500"></canvas>
         </div>
@@ -33,31 +58,107 @@
     <div class="controls">
       <button id="btnReset" class="btn secondary">Limpar Pontos</button>
       <button id="btnBase" class="btn primary" disabled>Salvar Fundo Limpo</button>
-      <button id="btnDetect" class="btn success" disabled>Detectar Dardo</button>
+      <button id="btnDetect" class="btn success" disabled>Detectar Manual</button>
+      <button id="btnUndo" class="btn warning" disabled>Desfazer Dardo</button>
     </div>
 
-    <div class="score-panel">
-      <div class="score-box">
-        <span>Último Arremesso</span>
-        <strong id="lastThrow">--</strong>
+        <!-- Placar Oficial -->
+        <!-- Placar Principal -->
+    <div class="scoreboard">
+      <div id="p1Card" class="player-card active">
+        <span id="p1NameTop" class="player-name">Jogador 1</span>
+        <strong id="p1Score" class="big-score">501</strong>
       </div>
-      <div class="score-box">
-        <span>Pontos</span>
-        <strong id="lastPoints">0</strong>
+      <div id="p2Card" class="player-card">
+        <span id="p2NameTop" class="player-name">Jogador 2</span>
+        <strong id="p2Score" class="big-score">501</strong>
       </div>
-      <div class="score-box">
-        <span>Total da Rodada</span>
-        <strong id="totalPoints">0</strong>
+    </div>
+
+    <!-- Linha de Lançamentos Atuais Separada por Jogador -->
+    <div class="darts-row-split">
+      <div class="darts-group" id="p1DartsGroup">
+        <div id="p1Dart1" class="dart-slot">Dardo 1: --</div>
+        <div id="p1Dart2" class="dart-slot">Dardo 2: --</div>
+        <div id="p1Dart3" class="dart-slot">Dardo 3: --</div>
       </div>
-      <button id="btnClearScore" class="btn danger">Zerar Placar</button>
+      <div class="darts-group" id="p2DartsGroup">
+        <div id="p2Dart1" class="dart-slot">Dardo 1: --</div>
+        <div id="p2Dart2" class="dart-slot">Dardo 2: --</div>
+        <div id="p2Dart3" class="dart-slot">Dardo 3: --</div>
+      </div>
+    </div>
+
+    <!-- Grade Inferior em 3 Colunas: Histórico P1 | Teclado | Histórico P2 -->
+    <div class="bottom-arena">
+      <!-- Coluna Jogador 1 -->
+      <div id="p1HistoryPanel" class="player-side-panel">
+        <div class="profile-header">
+          <label class="avatar-circle" title="Clique para adicionar foto">
+            <img id="p1AvatarImg" src="" alt="" style="display:none;">
+            <span id="p1AvatarPlaceholder">📷</span>
+            <input type="file" accept="image/*" hidden onchange="loadPlayerAvatar(0, event)">
+          </label>
+          <input type="text" id="p1NameInput" class="name-input" value="Jogador 1" oninput="updatePlayerAppearance()">
+          <input type="color" id="p1ColorInput" class="color-picker" value="#4ade80" onchange="updatePlayerAppearance()" title="Cor do Jogador 1">
+        </div>
+        <div id="p1HistoryList" class="history-box">
+          <div class="history-empty">Histórico de lançamentos</div>
+        </div>
+      </div>
+
+      <!-- Coluna Central: Teclado -->
+      <div class="keypad-panel">
+        <div class="keypad-modifiers">
+          <button id="modSingle" class="mod-btn active" onclick="setMultiplier(1)">Single (1x)</button>
+          <button id="modDouble" class="mod-btn" onclick="setMultiplier(2)">Double (D)</button>
+          <button id="modTriple" class="mod-btn" onclick="setMultiplier(3)">Triple (T)</button>
+          <button class="mod-btn bull-25" onclick="manualHit(25, 1)">25 (Verde)</button>
+          <button class="mod-btn bull-50" onclick="manualHit(25, 2)">50 (Bull)</button>
+          <button class="mod-btn miss-btn" onclick="manualHit(0, 1)">Fora (0)</button>
+        </div>
+        <div id="numberGrid" class="number-grid"></div>
+        <div class="turn-total-center">
+          <span>Soma da Rodada:</span>
+          <strong id="turnSum">0</strong>
+        </div>
+      </div>
+
+      <!-- Coluna Jogador 2 -->
+      <div id="p2HistoryPanel" class="player-side-panel">
+        <div class="profile-header">
+          <label class="avatar-circle" title="Clique para adicionar foto">
+            <img id="p2AvatarImg" src="" alt="" style="display:none;">
+            <span id="p2AvatarPlaceholder">📷</span>
+            <input type="file" accept="image/*" hidden onchange="loadPlayerAvatar(1, event)">
+          </label>
+          <input type="text" id="p2NameInput" class="name-input" value="Jogador 2" oninput="updatePlayerAppearance()">
+          <input type="color" id="p2ColorInput" class="color-picker" value="#ef4444" onchange="updatePlayerAppearance()" title="Cor do Jogador 2">
+        </div>
+        <div id="p2HistoryList" class="history-box">
+          <div class="history-empty">Histórico de lançamentos</div>
+        </div>
+      </div>
     </div>
   </main>
 
-  <div class="canvas-wrapper" style="position: relative;">
-  <video id="videoInput" autoplay playsinline muted style="width: 100%; display: block;"></video>
-  <canvas id="canvasCam" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%;"></canvas>
-  </div>
+
+  <script>
+    window.Module = {
+      onRuntimeInitialized: function() {
+        if (typeof onOpenCvReady === 'function') onOpenCvReady();
+      }
+    };
+  </script>
+  <script async src="opencv.js"></script>
   <script src="script.js"></script>
-  <script async src="https://opencv.org" onload="onOpenCvReady()"></script>
+  <script>
+    const checkCv = setInterval(() => {
+      if (typeof cv !== 'undefined' && cv.Mat) {
+        clearInterval(checkCv);
+        if (!cvReady) onOpenCvReady();
+      }
+    }, 500);
+  </script>
 </body>
 </html>
