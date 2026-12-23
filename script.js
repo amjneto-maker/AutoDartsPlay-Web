@@ -4,6 +4,7 @@ const ctxCam = canvasCam.getContext('2d');
 const canvasWarp = document.getElementById('canvasWarp');
 const ctxWarp = canvasWarp.getContext('2d');
 
+const camStatusEl = document.getElementById('camStatus');
 const statusEl = document.getElementById('status');
 const btnReset = document.getElementById('btnReset');
 const btnBase = document.getElementById('btnBase');
@@ -15,6 +16,8 @@ const playerCountEl = document.getElementById('playerCount');
 const autoDetectToggle = document.getElementById('autoDetectToggle');
 
 let cvReady = false;
+let cameraReady = false;
+let cameraErrorMsg = '';
 let loopStarted = false;
 let points = [];
 let perspectiveMatrix = null;
@@ -62,30 +65,51 @@ function onOpenCvReady() {
     computeHomography();
     btnBase.disabled = false;
   }
+  updateCameraStatus();
   updateStatus();
 }
 
-function updateStatus(customText = null, type = 'ready') {
-  if (customText) {
-    statusEl.textContent = customText;
-    statusEl.className = `status-badge ${type}`;
+// Status exclusivo da Câmera / Calibração (fica no topo direito)
+function updateCameraStatus() {
+  if (!camStatusEl) return;
+  if (cameraErrorMsg) {
+    camStatusEl.textContent = cameraErrorMsg;
+    camStatusEl.className = 'status-badge busy';
+    return;
+  }
+  if (!cameraReady) {
+    camStatusEl.textContent = 'Iniciando câmera...';
+    camStatusEl.className = 'status-badge';
     return;
   }
   if (!cvReady) {
-    statusEl.textContent = 'Câmera ativa (Carregando OpenCV...)';
-    statusEl.className = 'status-badge';
+    camStatusEl.textContent = 'Câmera ativa (Carregando OpenCV...)';
+    camStatusEl.className = 'status-badge';
     return;
   }
   if (points.length < 4) {
-    statusEl.textContent = `Marque 4 pontos (${points.length}/4)`;
-    statusEl.className = 'status-badge ready';
+    camStatusEl.textContent = `Câmera OK • Marque 4 pontos (${points.length}/4)`;
+    camStatusEl.className = 'status-badge ready';
   } else if (!baseGrayMat) {
-    statusEl.textContent = 'Calibrado! Clique em "Salvar Fundo Limpo"';
-    statusEl.className = 'status-badge ready';
+    camStatusEl.textContent = 'Calibrado • Salve o Fundo Limpo';
+    camStatusEl.className = 'status-badge ready';
   } else {
-    statusEl.textContent = `Pronto! Vez do Jogador ${currentPlayer + 1}`;
-    statusEl.className = 'status-badge ready';
+    camStatusEl.textContent = 'Câmera & Visão Ativas';
+    camStatusEl.className = 'status-badge ready';
   }
+}
+
+// Status exclusivo do Andamento do Jogo (fica abaixo do placar)
+function updateStatus(customText = null, type = 'ready') {
+  updateCameraStatus();
+  if (customText) {
+    statusEl.textContent = customText;
+    statusEl.className = `status-badge game-status-bar ${type}`;
+    return;
+  }
+  const pName = document.getElementById(currentPlayer === 0 ? 'p1NameInput' : 'p2NameInput')?.value || `Jogador ${currentPlayer + 1}`;
+  statusEl.textContent = `Vez de ${pName} • Dardo ${currentTurnDarts.length + 1} de 3`;
+  statusEl.className = 'status-badge game-status-bar ready';
 }
 
 async function startCamera() {
@@ -100,7 +124,8 @@ async function startCamera() {
       const fallback = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
       attachStream(fallback);
     } catch (e) {
-      updateStatus('Dispositivo não encontrado: ' + e.message, 'busy');
+      cameraErrorMsg = 'Dispositivo não encontrado';
+      updateCameraStatus();
     }
   }
 }
@@ -108,7 +133,9 @@ async function startCamera() {
 async function attachStream(stream) {
   video.srcObject = stream;
   await video.play();
-  updateStatus();
+  cameraReady = true;
+  cameraErrorMsg = '';
+  updateCameraStatus();
   if (!loopStarted) {
     loopStarted = true;
     requestAnimationFrame(processLoop);
@@ -159,7 +186,7 @@ canvasCam.addEventListener('pointerdown', (e) => {
       computeHomography();
       btnBase.disabled = false;
     }
-    updateStatus();
+    updateCameraStatus();
   }
 });
 
@@ -231,7 +258,6 @@ function processLoop() {
     let dst = new cv.Mat();
     cv.warpPerspective(src, dst, perspectiveMatrix, new cv.Size(WARP_SIZE, WARP_SIZE));
 
-    // Guarda o frame puro antes de desenhar as linhas azuis e bolinhas verdes
     if (latestCleanWarp) latestCleanWarp.delete();
     latestCleanWarp = dst.clone();
 
@@ -301,6 +327,7 @@ btnBase.addEventListener('click', () => {
   autoState = 'IDLE';
   stableFrames = 0;
   btnDetect.disabled = false;
+  updateCameraStatus();
   updateStatus();
 });
 
@@ -343,7 +370,6 @@ function hasDartsOnBoard(currentGray, threshVal) {
   return foundDart;
 }
 
-// Lógica de Detecção 100% Automática
 function runAutoDetection(currentRgbaMat) {
   if (cooldownFrames > 0) {
     cooldownFrames--;
@@ -745,6 +771,7 @@ btnReset.addEventListener('click', () => {
   btnBase.disabled = true;
   btnDetect.disabled = true;
   ctxWarp.clearRect(0, 0, WARP_SIZE, WARP_SIZE);
+  updateCameraStatus();
   updateStatus();
 });
 
