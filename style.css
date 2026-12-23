@@ -395,3 +395,13 @@ canvas {
     grid-template-columns: 1fr;
   }
 }
+.game-status-bar {
+  display: block;
+  width: 100%;
+  text-align: center;
+  padding: 10px 16px;
+  margin-bottom: 12px;
+  border-radius: 8px;
+  font-size: 1rem;
+  letter-spacing: 0.3px;
+}
