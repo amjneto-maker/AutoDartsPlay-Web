@@ -62,23 +62,90 @@
       <button id="btnUndo" class="btn warning" disabled>Desfazer Dardo</button>
     </div>
 
-    <!-- Placar Principal -->
+    <!-- Barra de Status do Jogo -->
+    <div id="status" class="status-badge game-status-bar">Vez de Jogador 1 • Lance o 1º dardo</div>
+
+    <!-- Placar Principal (No mobile, cada bloco contém Score clicável + Histórico gaveta + Dardos + Soma) -->
     <div class="scoreboard">
-      <div id="p1Card" class="player-card active">
-        <span id="p1NameTop" class="player-name">Jogador 1</span>
-        <strong id="p1Score" class="big-score">501</strong>
+      <!-- Bloco Jogador 1 -->
+      <div id="p1Block" class="player-block">
+        <div id="p1Card" class="player-card active" onclick="toggleMobileHistory(0)">
+          <span class="mobile-history-hint" id="p1Chevron" title="Ver histórico">▾</span>
+          <span id="p1NameTop" class="player-name">Jogador 1</span>
+          <strong id="p1Score" class="big-score">501</strong>
+        </div>
+
+        <!-- Gaveta de Histórico Mobile P1 -->
+        <div id="p1MobileDrawer" class="mobile-history-drawer">
+          <div class="profile-header">
+            <label class="avatar-circle" title="Clique para adicionar foto">
+              <img id="p1AvatarImgMob" src="" alt="" style="display:none;">
+              <span id="p1AvatarPlaceholderMob">📷</span>
+              <input type="file" accept="image/*" hidden onchange="loadPlayerAvatar(0, event)">
+            </label>
+            <input type="text" id="p1NameInputMob" class="name-input" value="Jogador 1" oninput="syncPlayerInputs(0, 'name', this.value)">
+            <input type="color" id="p1ColorInputMob" class="color-picker" value="#4ade80" onchange="syncPlayerInputs(0, 'color', this.value)" title="Cor do Jogador 1">
+          </div>
+          <div id="p1HistoryListMob" class="history-box mobile-history-box">
+            <div class="history-empty">Histórico de lançamentos</div>
+          </div>
+        </div>
+
+        <!-- Dardos e Soma P1 (Visível logo abaixo do Score no Mobile) -->
+        <div class="mobile-darts-section" id="p1MobileDarts">
+          <div class="darts-group">
+            <div id="p1Dart1Mob" class="dart-slot">Dardo 1: --</div>
+            <div id="p1Dart2Mob" class="dart-slot">Dardo 2: --</div>
+            <div id="p1Dart3Mob" class="dart-slot">Dardo 3: --</div>
+          </div>
+          <div class="mobile-turn-sum">
+            <span>Soma da Rodada:</span>
+            <strong id="p1TurnSumMob">0</strong>
+          </div>
+        </div>
       </div>
-      <div id="p2Card" class="player-card">
-        <span id="p2NameTop" class="player-name">Jogador 2</span>
-        <strong id="p2Score" class="big-score">501</strong>
+
+      <!-- Bloco Jogador 2 -->
+      <div id="p2Block" class="player-block">
+        <div id="p2Card" class="player-card" onclick="toggleMobileHistory(1)">
+          <span class="mobile-history-hint" id="p2Chevron" title="Ver histórico">▾</span>
+          <span id="p2NameTop" class="player-name">Jogador 2</span>
+          <strong id="p2Score" class="big-score">501</strong>
+        </div>
+
+        <!-- Gaveta de Histórico Mobile P2 -->
+        <div id="p2MobileDrawer" class="mobile-history-drawer">
+          <div class="profile-header">
+            <label class="avatar-circle" title="Clique para adicionar foto">
+              <img id="p2AvatarImgMob" src="" alt="" style="display:none;">
+              <span id="p2AvatarPlaceholderMob">📷</span>
+              <input type="file" accept="image/*" hidden onchange="loadPlayerAvatar(1, event)">
+            </label>
+            <input type="text" id="p2NameInputMob" class="name-input" value="Jogador 2" oninput="syncPlayerInputs(1, 'name', this.value)">
+            <input type="color" id="p2ColorInputMob" class="color-picker" value="#ef4444" onchange="syncPlayerInputs(1, 'color', this.value)" title="Cor do Jogador 2">
+          </div>
+          <div id="p2HistoryListMob" class="history-box mobile-history-box">
+            <div class="history-empty">Histórico de lançamentos</div>
+          </div>
+        </div>
+
+        <!-- Dardos e Soma P2 (Visível logo abaixo do Score no Mobile) -->
+        <div class="mobile-darts-section" id="p2MobileDarts">
+          <div class="darts-group">
+            <div id="p2Dart1Mob" class="dart-slot">Dardo 1: --</div>
+            <div id="p2Dart2Mob" class="dart-slot">Dardo 2: --</div>
+            <div id="p2Dart3Mob" class="dart-slot">Dardo 3: --</div>
+          </div>
+          <div class="mobile-turn-sum">
+            <span>Soma da Rodada:</span>
+            <strong id="p2TurnSumMob">0</strong>
+          </div>
+        </div>
       </div>
     </div>
 
-    <!-- Barra de Status do Jogo abaixo do placar -->
-    <div id="status" class="status-badge game-status-bar">Vez do Jogador 1</div>
-
-    <!-- Linha de Lançamentos Atuais Separada por Jogador -->
-    <div class="darts-row-split">
+    <!-- Linha de Lançamentos Atuais Desktop -->
+    <div class="darts-row-split desktop-only">
       <div class="darts-group" id="p1DartsGroup">
         <div id="p1Dart1" class="dart-slot">Dardo 1: --</div>
         <div id="p1Dart2" class="dart-slot">Dardo 2: --</div>
@@ -91,25 +158,25 @@
       </div>
     </div>
 
-    <!-- Grade Inferior em 3 Colunas: Histórico P1 | Teclado | Histórico P2 -->
+    <!-- Grade Inferior: Histórico P1 (Desktop) | Teclado (Desktop + Mobile) | Histórico P2 (Desktop) -->
     <div class="bottom-arena">
-      <!-- Coluna Jogador 1 -->
-      <div id="p1HistoryPanel" class="player-side-panel">
+      <!-- Coluna Jogador 1 (Desktop) -->
+      <div id="p1HistoryPanel" class="player-side-panel desktop-only">
         <div class="profile-header">
           <label class="avatar-circle" title="Clique para adicionar foto">
             <img id="p1AvatarImg" src="" alt="" style="display:none;">
             <span id="p1AvatarPlaceholder">📷</span>
             <input type="file" accept="image/*" hidden onchange="loadPlayerAvatar(0, event)">
           </label>
-          <input type="text" id="p1NameInput" class="name-input" value="Jogador 1" oninput="updatePlayerAppearance()">
-          <input type="color" id="p1ColorInput" class="color-picker" value="#4ade80" onchange="updatePlayerAppearance()" title="Cor do Jogador 1">
+          <input type="text" id="p1NameInput" class="name-input" value="Jogador 1" oninput="syncPlayerInputs(0, 'name', this.value)">
+          <input type="color" id="p1ColorInput" class="color-picker" value="#4ade80" onchange="syncPlayerInputs(0, 'color', this.value)" title="Cor do Jogador 1">
         </div>
         <div id="p1HistoryList" class="history-box">
           <div class="history-empty">Histórico de lançamentos</div>
         </div>
       </div>
 
-      <!-- Coluna Central: Teclado -->
+      <!-- Coluna Central: Teclado (Fica por último no mobile) -->
       <div class="keypad-panel">
         <div class="keypad-modifiers">
           <button id="modSingle" class="mod-btn active" onclick="setMultiplier(1)">Single (1x)</button>
@@ -120,22 +187,22 @@
           <button class="mod-btn miss-btn" onclick="manualHit(0, 1)">Fora (0)</button>
         </div>
         <div id="numberGrid" class="number-grid"></div>
-        <div class="turn-total-center">
+        <div class="turn-total-center desktop-only">
           <span>Soma da Rodada:</span>
           <strong id="turnSum">0</strong>
         </div>
       </div>
 
-      <!-- Coluna Jogador 2 -->
-      <div id="p2HistoryPanel" class="player-side-panel">
+      <!-- Coluna Jogador 2 (Desktop) -->
+      <div id="p2HistoryPanel" class="player-side-panel desktop-only">
         <div class="profile-header">
           <label class="avatar-circle" title="Clique para adicionar foto">
             <img id="p2AvatarImg" src="" alt="" style="display:none;">
             <span id="p2AvatarPlaceholder">📷</span>
             <input type="file" accept="image/*" hidden onchange="loadPlayerAvatar(1, event)">
           </label>
-          <input type="text" id="p2NameInput" class="name-input" value="Jogador 2" oninput="updatePlayerAppearance()">
-          <input type="color" id="p2ColorInput" class="color-picker" value="#ef4444" onchange="updatePlayerAppearance()" title="Cor do Jogador 2">
+          <input type="text" id="p2NameInput" class="name-input" value="Jogador 2" oninput="syncPlayerInputs(1, 'name', this.value)">
+          <input type="color" id="p2ColorInput" class="color-picker" value="#ef4444" onchange="syncPlayerInputs(1, 'color', this.value)" title="Cor do Jogador 2">
         </div>
         <div id="p2HistoryList" class="history-box">
           <div class="history-empty">Histórico de lançamentos</div>
@@ -143,7 +210,6 @@
       </div>
     </div>
   </main>
-
 
   <script>
     window.Module = {
