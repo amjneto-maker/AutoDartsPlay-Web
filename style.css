@@ -369,10 +369,9 @@ canvas {
 }
 
 /* =========================================================
-   LAYOUT EXCLUSIVO MOBILE (<= 768px)
+   LAYOUT MOBILE (Ativa em celular retrato E paisagem)
    ========================================================= */
-@media (max-width: 768px) {
-  /* Tela única para Câmera e Visão Calibrada com alternância automática */
+@media (max-width: 960px), (pointer: coarse) {
   .mobile-view-tabs {
     display: grid;
     grid-template-columns: 1fr 1fr;
