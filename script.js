@@ -20,6 +20,7 @@ let points = [];
 let perspectiveMatrix = null;
 
 // Matrizes de visão computacional
+let latestCleanWarp = null;
 let cleanBoardMat = null;
 let baseGrayMat = null;
 let prevFrameGray = null;
@@ -212,7 +213,7 @@ function processLoop() {
     ctxCam.drawImage(video, 0, 0, canvasCam.width, canvasCam.height);
   }
 
-    points.forEach((pt, idx) => {
+  points.forEach((pt, idx) => {
     ctxCam.beginPath();
     ctxCam.arc(pt.x, pt.y, 14, 0, Math.PI * 2);
     ctxCam.fillStyle = '#ef4444';
@@ -221,7 +222,6 @@ function processLoop() {
     ctxCam.strokeStyle = '#ffffff';
     ctxCam.stroke();
 
-    // Centraliza o número exatamente dentro da bolinha
     ctxCam.fillStyle = '#ffffff';
     ctxCam.font = 'bold 15px sans-serif';
     ctxCam.textAlign = 'center';
@@ -229,16 +229,20 @@ function processLoop() {
     ctxCam.fillText(idx + 1, pt.x, pt.y + 1);
   });
 
-
   if (cvReady && perspectiveMatrix && video.readyState >= 2) {
     let src = cv.imread(canvasCam);
     let dst = new cv.Mat();
     cv.warpPerspective(src, dst, perspectiveMatrix, new cv.Size(WARP_SIZE, WARP_SIZE));
+
+    // Guarda o frame limpo antes de desenhar grade e bolinhas verdes
+    if (latestCleanWarp) latestCleanWarp.delete();
+    latestCleanWarp = dst.clone();
+
     cv.imshow('canvasWarp', dst);
     drawOverlayGrid();
 
     if (baseGrayMat && autoDetectToggle.checked) {
-      runAutoDetection(dst);
+      runAutoDetection(latestCleanWarp);
     }
 
     src.delete();
@@ -258,7 +262,6 @@ function drawOverlayGrid() {
     ctxWarp.stroke();
   });
 
-  // Desenha as pontas detectadas na rodada atual
   detectedTips.forEach((tip, i) => {
     ctxWarp.beginPath();
     ctxWarp.arc(tip.x, tip.y, 7, 0, Math.PI * 2);
@@ -280,7 +283,6 @@ function getProcessedGray(rgbaMat) {
   return gray;
 }
 
-// Cria uma máscara circular para ignorar qualquer coisa fora da área útil do alvo
 function applyBoardMask(binaryMat) {
   let mask = cv.Mat.zeros(WARP_SIZE, WARP_SIZE, cv.CV_8UC1);
   cv.circle(mask, new cv.Point(CENTER, CENTER), BOARD_RADIUS + 18, new cv.Scalar(255), -1);
@@ -289,34 +291,61 @@ function applyBoardMask(binaryMat) {
 }
 
 btnBase.addEventListener('click', () => {
-  let warpMat = cv.imread(canvasWarp);
+  if (!latestCleanWarp) return;
   if (cleanBoardMat) cleanBoardMat.delete();
   if (baseGrayMat) baseGrayMat.delete();
   if (prevFrameGray) prevFrameGray.delete();
 
-  cleanBoardMat = getProcessedGray(warpMat);
+  cleanBoardMat = getProcessedGray(latestCleanWarp);
   baseGrayMat = cleanBoardMat.clone();
   prevFrameGray = cleanBoardMat.clone();
-  warpMat.delete();
 
   detectedTips = [];
   autoState = 'IDLE';
+  stableFrames = 0;
   btnDetect.disabled = false;
   updateStatus();
 });
 
-// Botão de Detecção Manual agora ativo
 btnDetect.addEventListener('click', () => {
-  if (!cvReady || !perspectiveMatrix || !baseGrayMat) return;
-  let warpMat = cv.imread(canvasWarp);
-  let currentGray = getProcessedGray(warpMat);
+  if (!cvReady || !latestCleanWarp || !baseGrayMat) return;
+  let currentGray = getProcessedGray(latestCleanWarp);
   const threshVal = parseInt(document.getElementById('sensitivitySlider').value, 10);
-
-  detectDartFromMat(currentGray, threshVal, true);
-
-  warpMat.delete();
+  detectDartFromMat(currentGray, threshVal);
   currentGray.delete();
 });
+
+// Verifica se ainda existe algum dardo cravado no alvo
+function hasDartsOnBoard(currentGray, threshVal) {
+  let diff = new cv.Mat();
+  let thresh = new cv.Mat();
+  cv.absdiff(cleanBoardMat, currentGray, diff);
+  cv.threshold(diff, thresh, Math.max(threshVal, 50), 255, cv.THRESH_BINARY);
+  applyBoardMask(thresh);
+
+  let kernel = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(5, 5));
+  cv.morphologyEx(thresh, thresh, cv.MORPH_OPEN, kernel);
+  kernel.delete();
+
+  let contours = new cv.MatVector();
+  let hierarchy = new cv.Mat();
+  cv.findContours(thresh, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+
+  let foundDart = false;
+  for (let i = 0; i < contours.size(); ++i) {
+    let cnt = contours.get(i);
+    if (cv.contourArea(cnt) > 240) {
+      foundDart = true;
+    }
+    cnt.delete();
+  }
+
+  diff.delete();
+  thresh.delete();
+  contours.delete();
+  hierarchy.delete();
+  return foundDart;
+}
 
 // Lógica de Detecção 100% Automática
 function runAutoDetection(currentRgbaMat) {
@@ -341,40 +370,35 @@ function runAutoDetection(currentRgbaMat) {
   motionDiff.delete();
   motionThresh.delete();
 
-  // Exige movimento claro dentro da área do alvo
-  if (motionPixels > 900) {
+  if (motionPixels > 850) {
     autoState = 'MOVING';
     stableFrames = 0;
-    updateStatus('Movimento detectado...', 'busy');
+    updateStatus(currentTurnDarts.length >= 3 ? 'Retirando dardos...' : 'Movimento detectado...', 'busy');
     currentGray.delete();
     return;
   }
 
   if (autoState === 'MOVING') {
     stableFrames++;
-    // Aguarda ~25 frames totalmente parado para evitar leitura com o dardo vibrando
-    if (stableFrames >= 25) {
+    if (stableFrames >= 22) {
       autoState = 'IDLE';
       stableFrames = 0;
 
-      let cleanDiff = new cv.Mat();
-      let cleanThresh = new cv.Mat();
-      cv.absdiff(cleanBoardMat, currentGray, cleanDiff);
-      cv.threshold(cleanDiff, cleanThresh, threshVal, 255, cv.THRESH_BINARY);
-      applyBoardMask(cleanThresh);
-      let totalChangedPixels = cv.countNonZero(cleanThresh);
-      cleanDiff.delete();
-      cleanThresh.delete();
+      const dartsStillThere = hasDartsOnBoard(currentGray, threshVal);
 
-      // Se o alvo voltou a ficar limpo e havia dardos registrados, avança o turno
-      if (totalChangedPixels < 400 && currentTurnDarts.length > 0) {
-        baseGrayMat.delete();
+      // Se havia dardos no turno e agora o alvo ficou limpo -> avança automaticamente!
+      if (!dartsStillThere && currentTurnDarts.length > 0) {
+        if (cleanBoardMat) cleanBoardMat.delete();
+        if (baseGrayMat) baseGrayMat.delete();
+        cleanBoardMat = currentGray.clone();
         baseGrayMat = currentGray.clone();
         nextTurn();
-        cooldownFrames = 45;
-      } else {
-        detectDartFromMat(currentGray, threshVal, false);
         cooldownFrames = 40;
+      } else if (currentTurnDarts.length < 3) {
+        detectDartFromMat(currentGray, threshVal);
+        cooldownFrames = 35;
+      } else {
+        updateStatus('Retire os 3 dardos do alvo para continuar!', 'busy');
       }
     }
   }
@@ -382,7 +406,7 @@ function runAutoDetection(currentRgbaMat) {
   currentGray.delete();
 }
 
-function detectDartFromMat(currentGray, threshVal = 55, isManual = false) {
+function detectDartFromMat(currentGray, threshVal = 55) {
   if (currentTurnDarts.length >= 3) {
     updateStatus('Retire os 3 dardos para o próximo turno!', 'busy');
     return;
@@ -394,7 +418,6 @@ function detectDartFromMat(currentGray, threshVal = 55, isManual = false) {
   cv.threshold(diff, thresh, threshVal, 255, cv.THRESH_BINARY);
   applyBoardMask(thresh);
 
-  // Limpeza morfológica: remove ruído fino e une partes do dardo
   let kernelOpen = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(3, 3));
   let kernelClose = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(7, 7));
   cv.morphologyEx(thresh, thresh, cv.MORPH_OPEN, kernelOpen);
@@ -413,7 +436,6 @@ function detectDartFromMat(currentGray, threshVal = 55, isManual = false) {
     let cnt = contours.get(i);
     let area = cv.contourArea(cnt);
 
-    // Usa retângulo rotacionado (minAreaRect) para medir comprimento e largura reais em qualquer ângulo
     let rotRect = cv.minAreaRect(cnt);
     let w = rotRect.size.width;
     let h = rotRect.size.height;
@@ -421,8 +443,7 @@ function detectDartFromMat(currentGray, threshVal = 55, isManual = false) {
     let thickness = Math.max(1, Math.min(w, h));
     let elongation = length / thickness;
 
-    // Dardo precisa ter tamanho mínimo, comprimento suficiente e formato alongado
-    if (area > 180 && length > 32 && elongation >= 1.8) {
+    if (area > 180 && length > 30 && elongation >= 1.7) {
       let candidateScore = area * Math.min(elongation, 5);
       if (candidateScore > bestScore) {
         bestScore = candidateScore;
@@ -442,12 +463,11 @@ function detectDartFromMat(currentGray, threshVal = 55, isManual = false) {
       registerThrow(result);
       detectedTips.push({ x: tip.x, y: tip.y });
 
-      // Atualiza a referência de fundo com o dardo já cravado
       baseGrayMat.delete();
       baseGrayMat = currentGray.clone();
     }
   } else {
-    updateStatus(isManual ? 'Nenhum dardo novo identificado.' : null);
+    updateStatus();
   }
 
   diff.delete();
@@ -456,15 +476,13 @@ function detectDartFromMat(currentGray, threshVal = 55, isManual = false) {
   hierarchy.delete();
 }
 
-// Calcula o eixo principal do dardo e identifica a extremidade mais estreita (ponta)
 function extractDartTip(contour) {
   let pts = [];
   for (let j = 0; j < contour.data32S.length; j += 2) {
     pts.push({ x: contour.data32S[j], y: contour.data32S[j + 1] });
   }
-  if (pts.length < 5) return null;
+  if (pts.length < 6) return null;
 
-  // Ajusta uma linha reta ao contorno do dardo
   let line = new cv.Mat();
   cv.fitLine(contour, line, cv.DIST_L2, 0, 0.01, 0.01);
   const vx = line.data32F[0];
@@ -473,9 +491,7 @@ function extractDartTip(contour) {
   const y0 = line.data32F[3];
   line.delete();
 
-  // Projeta todos os pontos do contorno sobre o eixo da reta (t) e distância perpendicular (perp)
   let minT = Infinity, maxT = -Infinity;
-  let minPt = pts[0], maxPt = pts[0];
   const projections = [];
 
   for (const p of pts) {
@@ -484,34 +500,40 @@ function extractDartTip(contour) {
     const t = dx * vx + dy * vy;
     const perp = Math.abs(dx * -vy + dy * vx);
     projections.push({ t, perp, pt: p });
-
-    if (t < minT) { minT = t; minPt = p; }
-    if (t > maxT) { maxT = t; maxPt = p; }
+    if (t < minT) minT = t;
+    if (t > maxT) maxT = t;
   }
 
-  const totalLen = maxT - minT;
-  if (totalLen < 20) return null;
-
-  // Mede a largura média nos 25% iniciais vs 25% finais do dardo
-  const zone = totalLen * 0.25;
-  let sumPerpMin = 0, countMin = 0;
-  let sumPerpMax = 0, countMax = 0;
+  const midT = (minT + maxT) / 2;
+  let sumPerpA = 0, countA = 0;
+  let sumPerpB = 0, countB = 0;
 
   for (const pr of projections) {
-    if (pr.t <= minT + zone) {
-      sumPerpMin += pr.perp;
-      countMin++;
-    } else if (pr.t >= maxT - zone) {
-      sumPerpMax += pr.perp;
-      countMax++;
+    if (pr.t < midT) {
+      sumPerpA += pr.perp;
+      countA++;
+    } else {
+      sumPerpB += pr.perp;
+      countB++;
     }
   }
 
-  const avgWidthMin = countMin > 0 ? sumPerpMin / countMin : Infinity;
-  const avgWidthMax = countMax > 0 ? sumPerpMax / countMax : Infinity;
+  const avgA = countA > 0 ? sumPerpA / countA : Infinity;
+  const avgB = countB > 0 ? sumPerpB / countB : Infinity;
 
-  // A extremidade com menor largura média em relação ao eixo é a ponta do dardo
-  return avgWidthMin <= avgWidthMax ? minPt : maxPt;
+  projections.sort((a, b) => a.t - b.t);
+  const tipCandidates = avgA <= avgB ? projections.slice(0, 3) : projections.slice(-3);
+
+  let tipX = 0, tipY = 0;
+  for (const c of tipCandidates) {
+    tipX += c.pt.x;
+    tipY += c.pt.y;
+  }
+
+  return {
+    x: tipX / tipCandidates.length,
+    y: tipY / tipCandidates.length
+  };
 }
 
 function calculateDartScore(x, y) {
