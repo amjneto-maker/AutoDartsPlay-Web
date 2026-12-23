@@ -137,9 +137,10 @@ canvas {
 .success { background: #16a34a; }
 .warning { background: #d97706; }
 
+/* --- PLACAR DESKTOP --- */
 .scoreboard {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 12px;
   margin-bottom: 12px;
 }
@@ -147,6 +148,7 @@ canvas {
 .player-block {
   display: flex;
   flex-direction: column;
+  gap: 8px;
 }
 
 .player-card {
@@ -158,19 +160,27 @@ canvas {
   border: 2px solid transparent;
 }
 
-.player-card.active {
-  border-color: #38bdf8;
-  background: #1e293b;
-}
-
 .player-name { display: block; font-size: 0.9rem; color: #94a3b8; }
 .big-score { font-size: 2.4rem; color: #38bdf8; }
 
-/* Elementos exclusivos mobile ficam ocultos no desktop */
-.mobile-history-hint,
-.mobile-history-drawer,
-.mobile-darts-section {
+.score-arrow,
+.score-drawer,
+.player-sum-line {
   display: none;
+}
+
+.player-turn-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.darts-group {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .dart-slot {
@@ -232,20 +242,6 @@ canvas {
 .num-btn:active {
   background: #38bdf8;
   color: #0f172a;
-}
-
-.darts-row-split {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 14px;
-  margin-bottom: 12px;
-}
-
-.darts-group {
-  display: flex;
-  justify-content: center;
-  gap: 8px;
-  flex-wrap: wrap;
 }
 
 .bottom-arena {
@@ -367,12 +363,10 @@ canvas {
   display: none !important;
 }
 
-/* --- LAYOUT EXCLUSIVO MOBILE --- */
+/* =========================================================
+   LAYOUT EXCLUSIVO MOBILE (<= 768px)
+   ========================================================= */
 @media (max-width: 768px) {
-  .desktop-only {
-    display: none !important;
-  }
-
   .scoreboard {
     grid-template-columns: 1fr;
     gap: 14px;
@@ -385,19 +379,16 @@ canvas {
     border: 1px solid #334155;
   }
 
+  /* SCORE clicável com seta no canto direito */
   .player-card {
     cursor: pointer;
     user-select: none;
-    padding: 12px 32px 12px 14px;
     background: #0f172a;
+    padding: 12px 38px 12px 14px;
     border-radius: 8px;
   }
 
-  .player-card:active {
-    opacity: 0.9;
-  }
-
-  .mobile-history-hint {
+  .score-arrow {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -405,22 +396,23 @@ canvas {
     right: 12px;
     top: 50%;
     transform: translateY(-50%);
-    width: 26px;
-    height: 26px;
+    width: 28px;
+    height: 28px;
     border-radius: 50%;
     background: #1e293b;
     color: #94a3b8;
-    font-size: 1rem;
+    font-size: 1.1rem;
     font-weight: 700;
     transition: transform 0.2s ease, color 0.2s ease;
   }
 
-  .mobile-history-hint.open {
+  .score-arrow.open {
     transform: translateY(-50%) rotate(180deg);
     color: #38bdf8;
   }
 
-  .mobile-history-drawer {
+  /* Aba de histórico: fechada por padrão, abre SÓ ao clicar no SCORE */
+  .score-drawer {
     display: none;
     flex-direction: column;
     gap: 8px;
@@ -428,53 +420,56 @@ canvas {
     border: 1px solid #334155;
     border-radius: 8px;
     padding: 10px;
-    margin-top: 8px;
   }
 
-  .mobile-history-drawer.open {
+  .score-drawer.open {
     display: flex;
   }
 
-  .mobile-history-box {
-    min-height: 90px;
-    max-height: 160px;
+  .score-drawer .history-box {
+    min-height: 85px;
+    max-height: 150px;
   }
 
-  .mobile-darts-section {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
+  /* Sequência de 3 dardos + Somatório de cada jogador */
+  .player-turn-box {
+    width: 100%;
     gap: 8px;
-    margin-top: 10px;
   }
 
-  .mobile-darts-section .darts-group {
+  .player-turn-box .darts-group {
     width: 100%;
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: 6px;
   }
 
-  .mobile-darts-section .dart-slot {
+  .player-turn-box .dart-slot {
     text-align: center;
     padding: 7px 4px;
     font-size: 0.8rem;
   }
 
-  .mobile-turn-sum {
+  .player-sum-line {
+    display: block;
     font-size: 0.95rem;
     color: #cbd5e1;
   }
 
-  .mobile-turn-sum strong {
+  .player-sum-line strong {
     font-size: 1.2rem;
     color: #4ade80;
     margin-left: 4px;
   }
 
+  /* No mobile, os painéis laterais desktop somem e fica apenas o teclado por último */
+  .player-side-panel,
+  .turn-total-center {
+    display: none !important;
+  }
+
   .bottom-arena {
     grid-template-columns: 1fr;
-    margin-top: 4px;
   }
 
   .keypad-modifiers {
