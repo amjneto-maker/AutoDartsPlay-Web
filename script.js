@@ -52,6 +52,27 @@ const SECTORS = [
   3, 19, 7, 16, 8, 11, 14, 9, 12, 5
 ];
 
+// Alterna entre Câmera (Calibrar) e Alvo Calibrado na versão mobile
+function setMobileCanvasView(view) {
+  const camCard = document.getElementById('camCard');
+  const warpCard = document.getElementById('warpCard');
+  const tabCamBtn = document.getElementById('tabCamBtn');
+  const tabWarpBtn = document.getElementById('tabWarpBtn');
+  if (!camCard || !warpCard) return;
+
+  if (view === 'warp') {
+    camCard.classList.add('mobile-hidden-view');
+    warpCard.classList.remove('mobile-hidden-view');
+    tabCamBtn?.classList.remove('active');
+    tabWarpBtn?.classList.add('active');
+  } else {
+    warpCard.classList.add('mobile-hidden-view');
+    camCard.classList.remove('mobile-hidden-view');
+    tabWarpBtn?.classList.remove('active');
+    tabCamBtn?.classList.add('active');
+  }
+}
+
 window.addEventListener('DOMContentLoaded', () => {
   startCamera();
   initGame();
@@ -330,6 +351,10 @@ btnBase.addEventListener('click', () => {
   autoState = 'IDLE';
   stableFrames = 0;
   btnDetect.disabled = false;
+
+  // Alterna automaticamente para o Alvo Calibrado no mobile
+  setMobileCanvasView('warp');
+
   updateCameraStatus();
   updateStatus();
 });
@@ -675,7 +700,6 @@ function initGame() {
   document.getElementById('p2Block').classList.toggle('hidden-player', isSingle);
   document.getElementById('p2HistoryPanel').classList.toggle('hidden-player', isSingle);
 
-  // Garante que as gavetas mobile comecem fechadas
   document.getElementById('p1Drawer').classList.remove('open');
   document.getElementById('p2Drawer').classList.remove('open');
   document.getElementById('p1Chevron').classList.remove('open');
@@ -817,6 +841,10 @@ btnReset.addEventListener('click', () => {
   btnBase.disabled = true;
   btnDetect.disabled = true;
   ctxWarp.clearRect(0, 0, WARP_SIZE, WARP_SIZE);
+
+  // Volta automaticamente para a visão da Câmera no mobile
+  setMobileCanvasView('cam');
+
   updateCameraStatus();
   updateStatus();
 });
