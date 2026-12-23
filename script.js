@@ -82,19 +82,14 @@ function updateCameraStatus() {
     camStatusEl.className = 'status-badge';
     return;
   }
-  if (!cvReady) {
-    camStatusEl.textContent = 'Câmera ativa (Carregando OpenCV...)';
-    camStatusEl.className = 'status-badge';
-    return;
-  }
   if (points.length < 4) {
-    camStatusEl.textContent = `Câmera OK • Marque 4 pontos (${points.length}/4)`;
+    camStatusEl.textContent = `Marque os 4 pontos para calibrar (${points.length}/4)`;
     camStatusEl.className = 'status-badge ready';
   } else if (!baseGrayMat) {
-    camStatusEl.textContent = 'Calibrado • Salve o Fundo Limpo';
+    camStatusEl.textContent = 'Calibrado! Clique em "Salvar Fundo Limpo"';
     camStatusEl.className = 'status-badge ready';
   } else {
-    camStatusEl.textContent = 'Câmera & Visão Ativas';
+    camStatusEl.textContent = 'Câmera calibrada e pronta';
     camStatusEl.className = 'status-badge ready';
   }
 }
@@ -108,7 +103,7 @@ function updateStatus(customText = null, type = 'ready') {
     return;
   }
   const pName = document.getElementById(currentPlayer === 0 ? 'p1NameInput' : 'p2NameInput')?.value || `Jogador ${currentPlayer + 1}`;
-  statusEl.textContent = `Vez de ${pName} • Dardo ${currentTurnDarts.length + 1} de 3`;
+  statusEl.textContent = `Vez de ${pName} • Lance o ${currentTurnDarts.length + 1}º dardo`;
   statusEl.className = 'status-badge game-status-bar ready';
 }
 
@@ -124,7 +119,7 @@ async function startCamera() {
       const fallback = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
       attachStream(fallback);
     } catch (e) {
-      cameraErrorMsg = 'Dispositivo não encontrado';
+      cameraErrorMsg = 'Dispositivo de câmera não encontrado';
       updateCameraStatus();
     }
   }
@@ -132,10 +127,16 @@ async function startCamera() {
 
 async function attachStream(stream) {
   video.srcObject = stream;
-  await video.play();
   cameraReady = true;
   cameraErrorMsg = '';
   updateCameraStatus();
+
+  try {
+    await video.play();
+  } catch (e) {
+    // Alguns navegadores já iniciam com autoplay
+  }
+
   if (!loopStarted) {
     loopStarted = true;
     requestAnimationFrame(processLoop);
@@ -227,9 +228,15 @@ function computeHomography() {
 }
 
 function processLoop() {
-  if (video.videoWidth && video.videoHeight && canvasCam.width !== video.videoWidth) {
-    canvasCam.width = video.videoWidth;
-    canvasCam.height = video.videoHeight;
+  if (video.videoWidth && video.videoHeight) {
+    if (!cameraReady) {
+      cameraReady = true;
+      updateCameraStatus();
+    }
+    if (canvasCam.width !== video.videoWidth) {
+      canvasCam.width = video.videoWidth;
+      canvasCam.height = video.videoHeight;
+    }
   }
 
   ctxCam.clearRect(0, 0, canvasCam.width, canvasCam.height);
