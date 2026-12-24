@@ -23,11 +23,12 @@ let points = [];
 let perspectiveMatrix = null;
 let cameraZoom = 1.0;
 
-// Variáveis da IA
+// Variáveis da IA (DeepDarts YOLOv8n - ponta do dardo + 4 pontos cardeais)
 let yoloSession = null;
 let yoloRunning = false;
 let yoloStableCount = 0;
 let yoloEmptyFrames = 0;
+let pendingCandidate = null;
 let aiCalibratedLocked = false;
 let lastAiDiagnostic = 'IA Pronta! Aponte para o alvo...';
 let cornerMemory = { 1: null, 2: null, 3: null, 4: null };
@@ -81,7 +82,6 @@ let historyStack = [];
 
 const WARP_SIZE = 500;
 const CENTER = WARP_SIZE / 2;
-// BOARD_RADIUS reduzido de 220 para 178 para exibir toda a borda preta externa (números) no quadro calibrado
 const BOARD_RADIUS = 178;
 
 const SECTORS = [
@@ -347,8 +347,9 @@ function processLoop() {
     computeHomography();
   }
 
+  // Atualiza o Alvo Calibrado a cada 6 frames (~10 FPS) para deixar a CPU livre para a IA
   frameSkip++;
-  if (cvReady && perspectiveMatrix && video.readyState >= 2 && frameSkip % 3 === 0) {
+  if (cvReady && perspectiveMatrix && video.readyState >= 2 && frameSkip % 6 === 0) {
     let src = cv.imread(canvasCam);
     let dst = new cv.Mat();
     cv.warpPerspective(src, dst, perspectiveMatrix, new cv.Size(WARP_SIZE, WARP_SIZE));
@@ -366,7 +367,6 @@ function processLoop() {
     cv.imshow('canvasWarp', dst);
     drawOverlayGrid();
 
-    // OpenCV roda apenas como backup se a IA não estiver carregada, evitando marcar a pena do dardo em vez da ponta
     if (!yoloSession && baseGrayMat && autoDetectToggle && autoDetectToggle.checked) {
       runAutoDetection(latestCleanWarp);
     }
@@ -409,7 +409,6 @@ function getProcessedGray(rgbaMat) {
   return gray;
 }
 
-// Máscara cobre até a borda extrema do canvas (245px) para detectar dardos na faixa preta (FORA)
 function applyBoardMask(binaryMat) {
   let mask = cv.Mat.zeros(WARP_SIZE, WARP_SIZE, cv.CV_8UC1);
   cv.circle(mask, new cv.Point(CENTER, CENTER), 245, new cv.Scalar(255), -1);
@@ -429,6 +428,8 @@ btnBase.addEventListener('click', () => {
 
   detectedTips = [];
   registeredCamTips = [];
+  pendingCandidate = null;
+  yoloStableCount = 0;
   autoState = 'IDLE';
   stableFrames = 0;
   btnDetect.disabled = false;
@@ -783,6 +784,8 @@ function initGame() {
   currentTurnDarts = [];
   detectedTips = [];
   registeredCamTips = [];
+  pendingCandidate = null;
+  yoloStableCount = 0;
   historyStack = [];
   playerTurnHistory = [[], []];
 
@@ -860,6 +863,8 @@ function nextTurn() {
   currentTurnDarts = [];
   detectedTips = [];
   registeredCamTips = [];
+  pendingCandidate = null;
+  yoloStableCount = 0;
   if (numPlayers === 2) {
     currentPlayer = currentPlayer === 0 ? 1 : 0;
   }
@@ -915,6 +920,8 @@ btnUndo.addEventListener('click', () => {
   detectedTips = last.tips.map(t => ({ x: t.x, y: t.y }));
   registeredCamTips = (last.camTips || []).map(t => ({ x: t.x, y: t.y }));
   playerTurnHistory = last.pHistory;
+  pendingCandidate = null;
+  yoloStableCount = 0;
   btnUndo.disabled = historyStack.length === 0;
   updateScoreUI();
   updateStatus('Último dardo desfeito.');
@@ -936,6 +943,8 @@ btnReset.addEventListener('click', () => {
   }
   detectedTips = [];
   registeredCamTips = [];
+  pendingCandidate = null;
+  yoloStableCount = 0;
   btnBase.disabled = true;
   btnDetect.disabled = true;
   ctxWarp.clearRect(0, 0, WARP_SIZE, WARP_SIZE);
@@ -998,13 +1007,39 @@ function manualHit(baseNum, mult) {
 }
 
 // =========================================================
-// MOTOR DE IA OTIMIZADO
+// MOTOR DE IA OTIMIZADO (DEEPDARTS YOLOv8n - RÁPIDO E SEM CLIQUE FALSO)
 // =========================================================
 
 const aiCanvas = document.createElement('canvas');
 aiCanvas.width = 640;
 aiCanvas.height = 640;
 const aiCtx = aiCanvas.getContext('2d', { willReadFrequently: true });
+
+// Canvas minúsculo para detectar movimento antes de rodar a IA
+const motionCheckCanvas = document.createElement('canvas');
+motionCheckCanvas.width = 48;
+motionCheckCanvas.height = 48;
+const motionCheckCtx = motionCheckCanvas.getContext('2d', { willReadFrequently: true });
+let prevTinyFrame = null;
+
+function isCameraSceneStable() {
+  motionCheckCtx.drawImage(canvasCam, 0, 0, 48, 48);
+  const curr = motionCheckCtx.getImageData(0, 0, 48, 48).data;
+  if (!prevTinyFrame) {
+    prevTinyFrame = new Uint8ClampedArray(curr);
+    return true;
+  }
+  let changedPixels = 0;
+  for (let i = 0; i < curr.length; i += 4) {
+    const diff = Math.abs(curr[i] - prevTinyFrame[i]) +
+                 Math.abs(curr[i + 1] - prevTinyFrame[i + 1]) +
+                 Math.abs(curr[i + 2] - prevTinyFrame[i + 2]);
+    if (diff > 75) changedPixels++;
+  }
+  prevTinyFrame.set(curr);
+  // Se mais de 4% dos pixels mudaram (mão na frente ou dardo voando), aguarda estabilizar
+  return changedPixels < (48 * 48 * 0.04);
+}
 
 async function initYoloModel() {
   if (typeof ort === 'undefined' || yoloSession) return;
@@ -1013,9 +1048,18 @@ async function initYoloModel() {
     updateCameraStatusText(lastAiDiagnostic, 'busy');
     ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/';
     ort.env.wasm.numThreads = 1;
-    yoloSession = await ort.InferenceSession.create('./best.onnx', {
-      executionProviders: ['wasm']
-    });
+
+    // Tenta usar aceleração de hardware (WebGL) e cai para WASM se necessário
+    try {
+      yoloSession = await ort.InferenceSession.create('./best.onnx', {
+        executionProviders: ['webgl', 'wasm']
+      });
+    } catch (e) {
+      yoloSession = await ort.InferenceSession.create('./best.onnx', {
+        executionProviders: ['wasm']
+      });
+    }
+
     lastAiDiagnostic = 'IA Ativa! Buscando alvo...';
     updateCameraStatusText(lastAiDiagnostic, 'ready');
     scheduleNextYoloFrame();
@@ -1029,7 +1073,7 @@ function scheduleNextYoloFrame() {
   setTimeout(async () => {
     await runYoloFrame();
     scheduleNextYoloFrame();
-  }, 450);
+  }, 180);
 }
 
 function updateCameraStatusText(msg, type) {
@@ -1043,13 +1087,45 @@ async function runYoloFrame() {
   if (canvasCam.width === 0 || canvasCam.height === 0) return;
   if (autoDetectToggle && !autoDetectToggle.checked) return;
 
+  // Bloqueia inferência enquanto há movimento brusco (mão pegando dardos)
+  if (aiCalibratedLocked && !isCameraSceneStable()) {
+    yoloStableCount = 0;
+    pendingCandidate = null;
+    return;
+  }
+
   yoloRunning = true;
   try {
-    const size = Math.min(canvasCam.width, canvasCam.height);
-    const sx = (canvasCam.width - size) / 2;
-    const sy = (canvasCam.height - size) / 2;
+    let sx, sy, size;
 
-    aiCtx.filter = 'brightness(1.2) contrast(1.2)';
+    if (aiCalibratedLocked && points.length === 4) {
+      // Recorta apenas a região justa ao redor dos 4 pontos calibrados (elimina parede/fundo e aumenta precisão)
+      const xs = points.map(p => p.x);
+      const ys = points.map(p => p.y);
+      const minX = Math.min(...xs);
+      const maxX = Math.max(...xs);
+      const minY = Math.min(...ys);
+      const maxY = Math.max(...ys);
+
+      const boardSpan = Math.max(maxX - minX, maxY - minY);
+      size = Math.min(Math.max(canvasCam.width, canvasCam.height), boardSpan * 1.38);
+      const midX = (minX + maxX) / 2;
+      const midY = (minY + maxY) / 2;
+
+      sx = Math.max(0, Math.min(canvasCam.width - size, midX - size / 2));
+      sy = Math.max(0, Math.min(canvasCam.height - size, midY - size / 2));
+      if (size > canvasCam.width || size > canvasCam.height) {
+        size = Math.min(canvasCam.width, canvasCam.height);
+        sx = (canvasCam.width - size) / 2;
+        sy = (canvasCam.height - size) / 2;
+      }
+    } else {
+      size = Math.min(canvasCam.width, canvasCam.height);
+      sx = (canvasCam.width - size) / 2;
+      sy = (canvasCam.height - size) / 2;
+    }
+
+    aiCtx.filter = 'brightness(1.15) contrast(1.15)';
     aiCtx.drawImage(canvasCam, sx, sy, size, size, 0, 0, 640, 640);
     aiCtx.filter = 'none';
 
@@ -1057,11 +1133,12 @@ async function runYoloFrame() {
 
     const float32Data = new Float32Array(3 * 640 * 640);
     const area = 640 * 640;
+    const inv255 = 1 / 255;
     for (let i = 0; i < area; i++) {
       const idx = i * 4;
-      float32Data[i] = imgData[idx] * 0.00392156862;
-      float32Data[i + area] = imgData[idx + 1] * 0.00392156862;
-      float32Data[i + area * 2] = imgData[idx + 2] * 0.00392156862;
+      float32Data[i] = imgData[idx] * inv255;
+      float32Data[i + area] = imgData[idx + 1] * inv255;
+      float32Data[i + area * 2] = imgData[idx + 2] * inv255;
     }
 
     const inputTensor = new ort.Tensor('float32', float32Data, [1, 3, 640, 640]);
@@ -1070,7 +1147,8 @@ async function runYoloFrame() {
 
     const results = await yoloSession.run(feeds);
     const outTensor = results[yoloSession.outputNames[0]];
-    const allDetections = parseYoloAllDetections(outTensor.data, outTensor.dims, sx, sy, size, 0.08);
+    const minConf = aiCalibratedLocked ? 0.42 : 0.08;
+    const allDetections = parseYoloAllDetections(outTensor.data, outTensor.dims, sx, sy, size, minConf);
 
     processAiDetections(allDetections);
   } catch (e) {
@@ -1250,7 +1328,8 @@ function processAiDetections(all) {
 
   if (!perspectiveMatrix || !cvReady) return;
 
-  const dartCandidates = all.filter(d => d.cls === dartClass && d.conf >= 0.20);
+  // Confiança mínima de 0.42 evita cliques falsos por sombra ou reflexo no arame
+  const dartCandidates = all.filter(d => d.cls === dartClass && d.conf >= 0.42);
   const maxDartConf = dartCandidates.length > 0
     ? Math.round(Math.max(...dartCandidates.map(d => d.conf)) * 100)
     : 0;
@@ -1260,9 +1339,10 @@ function processAiDetections(all) {
     : 'IA Ativa • Aguardando lançamento...';
   updateCameraStatusText(lastAiDiagnostic, 'ready');
 
+  // Exige 12 leituras vazias seguidas (~2.2s) para encerrar o turno após retirar os dardos
   if (dartCandidates.length === 0 && currentTurnDarts.length > 0) {
     yoloEmptyFrames++;
-    if (yoloEmptyFrames >= 8) {
+    if (yoloEmptyFrames >= 12) {
       yoloEmptyFrames = 0;
       nextTurn();
     }
@@ -1277,16 +1357,25 @@ function processAiDetections(all) {
     );
 
     if (unmatched.length > 0) {
-      yoloStableCount++;
-      if (yoloStableCount >= 1) {
+      const bestCand = unmatched.sort((a, b) => b.conf - a.conf)[0];
+
+      // Só confirma se o dardo estiver imóvel na mesma posição em 2 leituras seguidas (< 10px)
+      if (pendingCandidate && Math.hypot(pendingCandidate.x - bestCand.x, pendingCandidate.y - bestCand.y) < 10) {
+        yoloStableCount++;
+      } else {
+        pendingCandidate = { x: bestCand.x, y: bestCand.y };
+        yoloStableCount = 1;
+      }
+
+      if (yoloStableCount >= 2) {
         yoloStableCount = 0;
-        const newTipCam = unmatched.sort((a, b) => b.conf - a.conf)[0];
-        const warpedPt = transformPointWithHomography(newTipCam.x, newTipCam.y);
+        pendingCandidate = null;
+        const warpedPt = transformPointWithHomography(bestCand.x, bestCand.y);
 
         if (warpedPt) {
           const alreadyExists = detectedTips.some(t => Math.hypot(t.x - warpedPt.x, t.y - warpedPt.y) < 16);
           if (!alreadyExists) {
-            registeredCamTips.push({ x: newTipCam.x, y: newTipCam.y });
+            registeredCamTips.push({ x: bestCand.x, y: bestCand.y });
             detectedTips.push(warpedPt);
             const result = calculateDartScore(warpedPt.x, warpedPt.y);
             registerThrow(result);
@@ -1294,9 +1383,13 @@ function processAiDetections(all) {
           }
         }
       }
+    } else {
+      yoloStableCount = 0;
+      pendingCandidate = null;
     }
   } else {
     yoloStableCount = 0;
+    pendingCandidate = null;
   }
 }
 
