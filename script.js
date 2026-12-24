@@ -933,12 +933,12 @@ function manualHit(baseNum, mult) {
   }
 }
 // =========================================================
-// MOTOR DE IA OTIMIZADO (YOLOv8n ONNX)
+// MOTOR DE IA OTIMIZADO (ZERO TRAVAMENTO + DIAGNÓSTICO)
 // =========================================================
 let yoloSession = null;
 let yoloRunning = false;
 let yoloStableCount = 0;
-let aiCalibratedLocked = false; // Trava os 4 pontos após calibrar para não pesar o celular
+let aiCalibratedLocked = false;
 
 const aiCanvas = document.createElement('canvas');
 aiCanvas.width = 640;
@@ -950,16 +950,24 @@ async function initYoloModel() {
   try {
     updateCameraStatusText('Carregando IA (best.onnx)...', 'busy');
     ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr' + '.net/npm/onnxruntime-web@1.19.2/dist/';
-    ort.env.wasm.numThreads = 1; // Evita travamento em celulares sem SharedArrayBuffer
+    ort.env.wasm.numThreads = 1;
     yoloSession = await ort.InferenceSession.create('./best.onnx', {
       executionProviders: ['wasm']
     });
-    updateCameraStatus();
-    setInterval(runYoloFrame, 850); // Intervalo leve (~1.2 FPS) para câmera fluida
+    updateCameraStatusText('IA Pronta! Buscando alvo...', 'ready');
+    // Encadeado: só roda o próximo quadro depois de terminar o atual (não trava a câmera)
+    scheduleNextYoloFrame();
   } catch (err) {
     console.error('Erro ao carregar best.onnx:', err);
     updateCameraStatusText('Erro IA: ' + err.message, 'busy');
   }
+}
+
+function scheduleNextYoloFrame() {
+  setTimeout(async () => {
+    await runYoloFrame();
+    scheduleNextYoloFrame();
+  }, 600);
 }
 
 function updateCameraStatusText(msg, type) {
@@ -992,7 +1000,7 @@ async function runYoloFrame() {
 
     const results = await yoloSession.run(feeds);
     const outTensor = results[yoloSession.outputNames[0]];
-    const detections = parseYoloOutputAuto(outTensor.data, outTensor.dims, 0.25);
+    const detections = parseYoloOutputAuto(outTensor.data, outTensor.dims, 0.20);
 
     processAiDetections(detections);
   } catch (e) {
@@ -1002,14 +1010,13 @@ async function runYoloFrame() {
   }
 }
 
-// Detecta automaticamente o formato do tensor [1, 9, 8400] ou [1, 8400, 9] e escala
 function parseYoloOutputAuto(data, dims, confThresh) {
   const scaleX = canvasCam.width / 640;
   const scaleY = canvasCam.height / 640;
   const bestByClass = { 0: null, 1: null, 2: null, 3: null };
   const dartTips = [];
 
-  const isChannelsFirst = dims[1] < dims[2]; // [1, 9, 8400] vs [1, 8400, 9]
+  const isChannelsFirst = dims[1] < dims[2];
   const numChannels = isChannelsFirst ? dims[1] : dims[2];
   const numBoxes = isChannelsFirst ? dims[2] : dims[1];
   const numClasses = numChannels - 4;
@@ -1033,7 +1040,6 @@ function parseYoloOutputAuto(data, dims, confThresh) {
     let rawX = isChannelsFirst ? data[i] : data[i * numChannels];
     let rawY = isChannelsFirst ? data[numBoxes + i] : data[i * numChannels + 1];
 
-    // Se vier normalizado (0..1), converte para 640
     if (rawX <= 1.5 && rawY <= 1.5) {
       rawX *= 640;
       rawY *= 640;
@@ -1058,18 +1064,25 @@ function parseYoloOutputAuto(data, dims, confThresh) {
 }
 
 function processAiDetections(det) {
-  // 1. Calibra o alvo automaticamente se ainda não estiver travado
-  if (!aiCalibratedLocked && det.cal[0] && det.cal[3] && det.cal[1] && det.cal[2] && cvReady) {
-    points = [
-      { x: det.cal[0].x, y: det.cal[0].y },
-      { x: det.cal[3].x, y: det.cal[3].y },
-      { x: det.cal[1].x, y: det.cal[1].y },
-      { x: det.cal[2].x, y: det.cal[2].y }
-    ];
-    computeHomography();
-    aiCalibratedLocked = true; // Trava para não recalcular toda hora e deixar leve
-    btnBase.disabled = false;
-    updateCameraStatus();
+  const foundCalCount = [0, 1, 2, 3].filter(k => det.cal[k] !== null).length;
+
+  // 1. Calibra o alvo automaticamente se achar os 4 pontos
+  if (!aiCalibratedLocked) {
+    if (foundCalCount === 4 && cvReady) {
+      points = [
+        { x: det.cal[0].x, y: det.cal[0].y },
+        { x: det.cal[3].x, y: det.cal[3].y },
+        { x: det.cal[1].x, y: det.cal[1].y },
+        { x: det.cal[2].x, y: det.cal[2].y }
+      ];
+      computeHomography();
+      aiCalibratedLocked = true;
+      btnBase.disabled = false;
+      updateCameraStatusText('IA: Alvo calibrado! Pode lançar.', 'ready');
+    } else {
+      updateCameraStatusText(`IA buscando alvo (${foundCalCount}/4 pontos vistos)...`, 'busy');
+      return;
+    }
   }
 
   if (!perspectiveMatrix || !cvReady) return;
