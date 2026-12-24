@@ -129,6 +129,16 @@ function updateCameraStatus() {
     camStatusEl.className = 'status-badge';
     return;
   }
+    if (yoloSession) {
+    if (points.length === 4) {
+      camStatusEl.textContent = 'IA: Alvo calibrado! Pode lançar.';
+    } else {
+      camStatusEl.textContent = 'IA Pronta! Aponte para o alvo...';
+    }
+    camStatusEl.className = 'status-badge ready';
+    return;
+  }
+
   if (points.length < 4) {
     camStatusEl.textContent = `Marque os 4 pontos para calibrar (${points.length}/4)`;
     camStatusEl.className = 'status-badge ready';
