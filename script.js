@@ -877,6 +877,7 @@ btnNewGame.addEventListener('click', initGame);
 btnReset.addEventListener('click', () => {
   points = [];
   aiCalibratedLocked = false;
+  cornerMemory = { 1: null, 2: null, 3: null, 4: null };
   if (perspectiveMatrix) {
     perspectiveMatrix.delete();
     perspectiveMatrix = null;
@@ -1081,6 +1082,8 @@ function parseYoloAllDetections(data, dims, sx, sy, cropSize, confThresh) {
   return all;
 }
 
+let cornerMemory = { 1: null, 2: null, 3: null, 4: null };
+
 function processAiDetections(all) {
   if (points.length === 4 && !aiCalibratedLocked) {
     aiCalibratedLocked = true;
@@ -1088,8 +1091,6 @@ function processAiDetections(all) {
     btnBase.disabled = false;
   }
 
-  // No seu modelo best.onnx: 0 = dardo, 1 = c1(20), 2 = c2(6), 3 = c3(3), 4 = c4(11)
-  // (Se no seu treino c1..c4 forem 0..3 e dardo for 4, troque os números abaixo)
   const c1Id = 1; // Topo (20)
   const c2Id = 2; // Direita (6)
   const c3Id = 3; // Base (3)
@@ -1097,49 +1098,85 @@ function processAiDetections(all) {
   const dartClass = 0;
 
   if (!aiCalibratedLocked && points.length < 4) {
-    // Aceita confiança >= 0.25 porque a validação geométrica logo abaixo já filtra falsos positivos
-    const p1 = all.filter(d => d.cls === c1Id && d.conf >= 0.25).sort((a, b) => b.conf - a.conf).at(0);
-    const p2 = all.filter(d => d.cls === c2Id && d.conf >= 0.25).sort((a, b) => b.conf - a.conf).at(0);
-    const p3 = all.filter(d => d.cls === c3Id && d.conf >= 0.25).sort((a, b) => b.conf - a.conf).at(0);
-    const p4 = all.filter(d => d.cls === c4Id && d.conf >= 0.25).sort((a, b) => b.conf - a.conf).at(0);
+    const now = Date.now();
+    const maxAgeMs = 4500; // Lembra os cantos vistos nos últimos 4,5 segundos
 
-    if (p1 && p2 && p3 && p4 && cvReady) {
-      const distVertical = Math.hypot(p1.x - p3.x, p1.y - p3.y);
-      const distHorizontal = Math.hypot(p2.x - p4.x, p2.y - p4.y);
-      const minBoardSpan = Math.min(canvasCam.width, canvasCam.height) * 0.35;
+    // Atualiza a memória com a melhor leitura recente de cada canto (aceita >= 18%)
+    new Array(c1Id, c2Id, c3Id, c4Id).forEach(clsId => {
+      const bestNow = all
+        .filter(d => d.cls === clsId && d.conf >= 0.18)
+        .sort((a, b) => b.conf - a.conf)
+        .at(0);
 
-      // Valida se os 4 pontos estão realmente nas bordas opostas do alvo (e não agrupados no meio)
+      if (bestNow) {
+        const prev = cornerMemory[clsId];
+        if (!prev || (now - prev.time) > 1500 || bestNow.conf >= prev.conf * 0.85) {
+          cornerMemory[clsId] = { x: bestNow.x, y: bestNow.y, conf: bestNow.conf, time: now };
+        }
+      } else if (cornerMemory[clsId] && (now - cornerMemory[clsId].time) > maxAgeMs) {
+        cornerMemory[clsId] = null;
+      }
+    });
+
+    const p1 = cornerMemory[c1Id];
+    const p2 = cornerMemory[c2Id];
+    const p3 = cornerMemory[c3Id];
+    const p4 = cornerMemory[c4Id];
+
+    const minBoardSpan = Math.min(canvasCam.width, canvasCam.height) * 0.32;
+
+    let f1 = p1 ? { x: p1.x, y: p1.y } : null;
+    let f2 = p2 ? { x: p2.x, y: p2.y } : null;
+    let f3 = p3 ? { x: p3.x, y: p3.y } : null;
+    let f4 = p4 ? { x: p4.x, y: p4.y } : null;
+
+    // Completa o 4º canto por simetria se já tiver 3 cantos na memória formando a cruz
+    if (f1 && f3 && f4 && !f2 && f1.y < f3.y && Math.hypot(f1.x - f3.x, f1.y - f3.y) > minBoardSpan) {
+      f2 = { x: f1.x + f3.x - f4.x, y: f1.y + f3.y - f4.y };
+    } else if (f1 && f3 && f2 && !f4 && f1.y < f3.y && Math.hypot(f1.x - f3.x, f1.y - f3.y) > minBoardSpan) {
+      f4 = { x: f1.x + f3.x - f2.x, y: f1.y + f3.y - f2.y };
+    } else if (f2 && f4 && f1 && !f3 && f4.x < f2.x && Math.hypot(f2.x - f4.x, f2.y - f4.y) > minBoardSpan) {
+      f3 = { x: f2.x + f4.x - f1.x, y: f2.y + f4.y - f1.y };
+    } else if (f2 && f4 && f3 && !f1 && f4.x < f2.x && Math.hypot(f2.x - f4.x, f2.y - f4.y) > minBoardSpan) {
+      f1 = { x: f2.x + f4.x - f3.x, y: f2.y + f4.y - f3.y };
+    }
+
+    if (f1 && f2 && f3 && f4 && cvReady) {
+      const distVertical = Math.hypot(f1.x - f3.x, f1.y - f3.y);
+      const distHorizontal = Math.hypot(f2.x - f4.x, f2.y - f4.y);
+
       const isValidGeometry =
         distVertical > minBoardSpan &&
         distHorizontal > minBoardSpan &&
-        p1.y < p3.y && // c1 (20) acima de c3 (3)
-        p4.x < p2.x;   // c4 (11) à esquerda de c2 (6)
+        f1.y < f3.y &&
+        f4.x < f2.x;
 
       if (isValidGeometry) {
-        points = new Array(
-          { x: p1.x, y: p1.y },
-          { x: p2.x, y: p2.y },
-          { x: p3.x, y: p3.y },
-          { x: p4.x, y: p4.y }
-        );
+        points = new Array(f1, f2, f3, f4);
         computeHomography();
         aiCalibratedLocked = true;
         btnBase.disabled = false;
         lastAiDiagnostic = 'IA: Alvo calibrado e travado!';
         updateCameraStatusText(lastAiDiagnostic, 'ready');
       } else {
-        lastAiDiagnostic = 'IA: Ajustando enquadramento dos 4 pontos...';
+        // Se algum ponto guardado estava fora de posição, limpa a memória para recalibrar limpo
+        cornerMemory = { 1: null, 2: null, 3: null, 4: null };
+        lastAiDiagnostic = 'IA: Realinhando pontos do alvo...';
         updateCameraStatusText(lastAiDiagnostic, 'busy');
         return;
       }
     } else {
-      const seen = all.filter(d => d.conf >= 0.25).map(d => `c${d.cls}(${Math.round(d.conf * 100)}%)`).join(', ');
-      lastAiDiagnostic = `IA buscando 4 cantos (viu: ${seen || 'nada'})`;
+      const memList = new Array();
+      if (p1) memList.push(`c1(${Math.round(p1.conf * 100)}%)`);
+      if (p2) memList.push(`c2(${Math.round(p2.conf * 100)}%)`);
+      if (p3) memList.push(`c3(${Math.round(p3.conf * 100)}%)`);
+      if (p4) memList.push(`c4(${Math.round(p4.conf * 100)}%)`);
+
+      lastAiDiagnostic = `IA calibrando (${memList.length}/4): ${memList.join(', ') || 'aponte para o alvo'}`;
       updateCameraStatusText(lastAiDiagnostic, 'busy');
       return;
     }
   }
-
 
   if (!perspectiveMatrix || !cvReady) return;
 
