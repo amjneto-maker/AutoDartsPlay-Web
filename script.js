@@ -43,12 +43,12 @@ const currBoardCtx = currBoardCanvas.getContext('2d', { willReadFrequently: true
 
 // Controle de estado e estabilidade dos dardos
 let detectorRunning = false;
-let candidateTipsBuffer = [];
+let lastCandidateTip = null;
 let stableCycleCount = 0;
 let emptyCycleCount = 0;
 let lastDiagnostic = 'Calibre os 4 pontos da borda do alvo';
 
-const CALIB_STORAGE_KEY = 'darts_calibration_points_v13';
+const CALIB_STORAGE_KEY = 'darts_calibration_points_v14';
 
 // =========================================================
 // BOTÃO DESFAZER PONTO DE CALIBRAÇÃO
@@ -75,7 +75,7 @@ function ensureUndoPointButton() {
     perspectiveMatrix = null;
     emptyBoardPixels = null;
     detectedTips = [];
-    candidateTipsBuffer = [];
+    lastCandidateTip = null;
     stableCycleCount = 0;
     if (btnBase) btnBase.disabled = points.length < 4;
     if (btnDetect) btnDetect.disabled = points.length < 4;
@@ -192,7 +192,7 @@ function setMobileCanvasView(view) {
 
 window.addEventListener('DOMContentLoaded', () => {
   try {
-    ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8', 'v9', 'v10', 'v11', 'v12'].forEach(v => {
+    ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8', 'v9', 'v10', 'v11', 'v12', 'v13'].forEach(v => {
       localStorage.removeItem('darts_calibration_points_' + v);
     });
   } catch (e) {}
@@ -213,8 +213,7 @@ function onOpenCvReady() {
 function getSensitivityConfig() {
   const val = sensitivitySlider ? parseInt(sensitivitySlider.value, 10) : 55;
   const norm = Math.max(0, Math.min(1, (val - 10) / 90));
-  // Slider mais à direita = maior sensibilidade (limiar de diferença de cor menor)
-  const diffThresh = Math.round(62 - norm * 34); // de 62 (menos sensível) até 28 (mais sensível)
+  const diffThresh = Math.round(62 - norm * 32);
   return { val, diffThresh };
 }
 
@@ -501,7 +500,6 @@ function tryAutoCalibrateDoubleRing() {
 
   const img = calibCtx.getImageData(0, 0, w, h).data;
 
-  // Encontra a caixa envolvente (bounding box) exata dos pixels vermelhos e verdes do aro duplo
   let minX = w, maxX = 0, minY = h, maxY = 0, ringCount = 0;
   for (let y = 6; y < h - 6; y += 2) {
     for (let x = 6; x < w - 6; x += 2) {
@@ -522,17 +520,16 @@ function tryAutoCalibrateDoubleRing() {
   const spanY = maxY - minY;
   if (spanX < w * 0.35 || spanY < h * 0.35) return;
 
-  // Garante proporção coerente para nunca esticar/deformar o alvo
   const cx = ((minX + maxX) / 2) * scale;
   const cy = ((minY + maxY) / 2) * scale;
   const rx = (spanX / 2) * scale;
   const ry = (spanY / 2) * scale;
 
   points = [
-    { x: cx, y: cy - ry }, // 1: Topo (20)
-    { x: cx + rx, y: cy }, // 2: Direita (6)
-    { x: cx, y: cy + ry }, // 3: Baixo (3)
-    { x: cx - rx, y: cy }  // 4: Esquerda (11)
+    { x: cx, y: cy - ry },
+    { x: cx + rx, y: cy },
+    { x: cx, y: cy + ry },
+    { x: cx - rx, y: cy }
   ];
 
   computeHomographyPureJS();
@@ -755,7 +752,7 @@ btnBase.addEventListener('click', () => {
 
   detectedTips = [];
   registeredCamTips = [];
-  candidateTipsBuffer = [];
+  lastCandidateTip = null;
   stableCycleCount = 0;
   emptyCycleCount = 0;
   btnDetect.disabled = false;
@@ -881,7 +878,7 @@ function initGame() {
   currentTurnDarts = [];
   detectedTips = [];
   registeredCamTips = [];
-  candidateTipsBuffer = [];
+  lastCandidateTip = null;
   stableCycleCount = 0;
   emptyCycleCount = 0;
   historyStack = [];
@@ -961,7 +958,7 @@ function nextTurn() {
   currentTurnDarts = [];
   detectedTips = [];
   registeredCamTips = [];
-  candidateTipsBuffer = [];
+  lastCandidateTip = null;
   stableCycleCount = 0;
   emptyCycleCount = 0;
 
@@ -1020,7 +1017,7 @@ btnUndo.addEventListener('click', () => {
   detectedTips = last.tips.map(t => ({ x: t.x, y: t.y }));
   registeredCamTips = (last.camTips || []).map(t => ({ x: t.x, y: t.y }));
   playerTurnHistory = last.pHistory;
-  candidateTipsBuffer = [];
+  lastCandidateTip = null;
   stableCycleCount = 0;
   btnUndo.disabled = historyStack.length === 0;
   updateScoreUI();
@@ -1039,7 +1036,7 @@ btnReset.addEventListener('click', () => {
 
   detectedTips = [];
   registeredCamTips = [];
-  candidateTipsBuffer = [];
+  lastCandidateTip = null;
   stableCycleCount = 0;
   btnBase.disabled = true;
   btnDetect.disabled = true;
@@ -1104,13 +1101,13 @@ function manualHit(baseNum, mult) {
 }
 
 // =========================================================
-// MOTOR DE DETECÇÃO MULTI-DARDOS (D1, D2, D3) SEM SOBRESCREVER O FUNDO LIMPO!
+// MOTOR DE DETECÇÃO RÁPIDO COM REMOÇÃO DE SOMBRA E RESET LIMPO
 // =========================================================
 
 function startDetectionLoop() {
   setInterval(() => {
     runDartDetectionCycle(false);
-  }, 300);
+  }, 180);
 }
 
 function updateCameraStatusText(msg, type) {
@@ -1133,11 +1130,11 @@ function isCameraMoving() {
   }
   prevMotionFrame.set(frame);
 
-  return (diffSum / (frame.length / 16)) > 22;
+  return (diffSum / (frame.length / 16)) > 24;
 }
 
-// Encontra TODOS os clusters de dardos visíveis comparando sempre contra o ALVO VAZIO (emptyBoardPixels)
-function findAllDartTipsAgainstEmptyBoard() {
+// Detecta apenas objetos reais (dardos) e ignora sombras cinzas na fibra
+function findDartClustersAgainstEmptyBoard() {
   if (!emptyBoardPixels) return [];
   const { diffThresh } = getSensitivityConfig();
   const currData = currBoardCtx.getImageData(0, 0, WARP_SIZE, WARP_SIZE).data;
@@ -1154,21 +1151,34 @@ function findAllDartTipsAgainstEmptyBoard() {
       if (Math.hypot(x - CENTER, y - CENTER) > maxAllowedR) continue;
 
       const idx = (y * WARP_SIZE + x) * 4;
-      const dr = Math.abs(currData[idx] - emptyBoardPixels[idx]);
-      const dg = Math.abs(currData[idx + 1] - emptyBoardPixels[idx + 1]);
-      const db = Math.abs(currData[idx + 2] - emptyBoardPixels[idx + 2]);
-      const maxCh = Math.max(dr, dg, db);
+      const r0 = emptyBoardPixels[idx], g0 = emptyBoardPixels[idx + 1], b0 = emptyBoardPixels[idx + 2];
+      const r1 = currData[idx], g1 = currData[idx + 1], b1 = currData[idx + 2];
+
+      const dr = Math.abs(r1 - r0);
+      const dg = Math.abs(g1 - g0);
+      const db = Math.abs(b1 - b0);
       const avgDiff = (dr + dg + db) / 3;
 
-      if (avgDiff > diffThresh && maxCh > diffThresh + 10) {
+      if (avgDiff <= diffThresh) continue;
+
+      // Filtro anti-sombra: sombra apenas escurece R, G e B na mesma proporção sem mudar o tom da cor
+      const lum0 = Math.max(1, r0 + g0 + b0);
+      const lum1 = Math.max(1, r1 + g1 + b1);
+      const chromaShift = (
+        Math.abs((r1 / lum1) - (r0 / lum0)) +
+        Math.abs((g1 / lum1) - (g0 / lum0)) +
+        Math.abs((b1 / lum1) - (b0 / lum0))
+      ) * 255;
+
+      // Aceita se houver mudança de cor real (pena azul/corpo metálico) OU contraste extremo (agulha escura no sisal claro)
+      if (chromaShift > 16 || avgDiff > diffThresh + 24) {
         activePts.push({ x, y });
       }
     }
   }
 
-  if (activePts.length < 6) return [];
+  if (activePts.length < 5) return [];
 
-  // Separa os clusters conectados (cada dardo no alvo forma seu próprio cluster!)
   const visited = new Uint8Array(activePts.length);
   const clusters = [];
 
@@ -1191,12 +1201,11 @@ function findAllDartTipsAgainstEmptyBoard() {
       }
     }
 
-    if (cluster.length >= 6 && cluster.length <= 450) {
+    if (cluster.length >= 5 && cluster.length <= 420) {
       clusters.push(cluster);
     }
   }
 
-  // Para cada dardo (cluster), calcula a ponta exata usando eixo principal e extremidade mais fina
   const allFoundTips = [];
   for (const cluster of clusters) {
     const tip = extractPreciseTipFromCluster(cluster);
@@ -1209,7 +1218,6 @@ function findAllDartTipsAgainstEmptyBoard() {
 }
 
 function extractPreciseTipFromCluster(cluster) {
-  // Calcula o centroide do dardo
   let cx = 0, cy = 0;
   for (const p of cluster) {
     cx += p.x;
@@ -1218,7 +1226,6 @@ function extractPreciseTipFromCluster(cluster) {
   cx /= cluster.length;
   cy /= cluster.length;
 
-  // Calcula o eixo principal (PCA 2D) do dardo alongado
   let sxx = 0, syy = 0, sxy = 0;
   for (const p of cluster) {
     const dx = p.x - cx;
@@ -1232,7 +1239,6 @@ function extractPreciseTipFromCluster(cluster) {
   const vx = Math.cos(angle);
   const vy = Math.sin(angle);
 
-  // Projeta todos os pontos no eixo da pena -> agulha
   let minT = Infinity, maxT = -Infinity;
   const proj = cluster.map(p => {
     const dx = p.x - cx;
@@ -1261,7 +1267,6 @@ function extractPreciseTipFromCluster(cluster) {
   const avgWidthA = countA > 0 ? widthA / countA : Infinity;
   const avgWidthB = countB > 0 ? widthB / countB : Infinity;
 
-  // O lado com menor espessura média é a agulha (a pena é sempre mais larga!)
   proj.sort((a, b) => a.t - b.t);
   const tipSide = avgWidthA <= avgWidthB ? proj.slice(0, 2) : proj.slice(-2);
 
@@ -1296,28 +1301,27 @@ function runDartDetectionCycle(forceManual = false) {
   detectorRunning = true;
   try {
     drawWarpedToContext(currBoardCtx);
-    const currentTipsOnBoard = findAllDartTipsAgainstEmptyBoard();
+    const currentTipsOnBoard = findDartClustersAgainstEmptyBoard();
     const { val } = getSensitivityConfig();
 
     lastDiagnostic = `Ativo • Dardos no alvo: ${currentTipsOnBoard.length} (Sens: ${val})`;
     updateCameraStatusText(lastDiagnostic, 'ready');
 
-    // Se o jogador retirou todos os dardos do alvo, passa o turno automaticamente
-    if (!forceManual && currentTipsOnBoard.length === 0 && currentTurnDarts.length > 0) {
+    // Reset automático ao retirar os dardos (não exige 0 absoluto caso fique 1 pixel residual de sombra)
+    if (!forceManual && currentTurnDarts.length > 0 && currentTipsOnBoard.length === 0) {
       emptyCycleCount++;
       stableCycleCount = 0;
-      if (emptyCycleCount >= 3) {
+      if (emptyCycleCount >= 2) {
         emptyCycleCount = 0;
-        // Atualiza levemente o fundo limpo caso a luz ambiente tenha mudado durante a rodada
         captureEmptyBoardReference();
         nextTurn();
+        renderWarpedBoardCanvas2D();
       }
       return;
     } else {
       emptyCycleCount = 0;
     }
 
-    // Procura um dardo que esteja no alvo mas ainda não esteja em detectedTips
     if (currentTurnDarts.length < 3) {
       const brandNewTip = currentTipsOnBoard.find(cand =>
         !detectedTips.some(reg => Math.hypot(reg.x - cand.x, reg.y - cand.y) < 22)
@@ -1327,19 +1331,19 @@ function runDartDetectionCycle(forceManual = false) {
         if (forceManual) {
           stableCycleCount = 2;
         } else if (
-          candidateTipsBuffer.length > 0 &&
-          Math.hypot(candidateTipsBuffer[0].x - brandNewTip.x, candidateTipsBuffer[0].y - brandNewTip.y) <= 14
+          lastCandidateTip &&
+          Math.hypot(lastCandidateTip.x - brandNewTip.x, lastCandidateTip.y - brandNewTip.y) <= 15
         ) {
           stableCycleCount++;
         } else {
-          candidateTipsBuffer = [brandNewTip];
+          lastCandidateTip = { x: brandNewTip.x, y: brandNewTip.y };
           stableCycleCount = 1;
         }
 
-        // Confirma em 2 leituras rápidas (600ms total!)
+        // Confirma em 2 ciclos de 180ms (~360ms total = quase instantâneo!)
         if (stableCycleCount >= 2) {
           stableCycleCount = 0;
-          candidateTipsBuffer = [];
+          lastCandidateTip = null;
 
           const warpedPt = { x: brandNewTip.x, y: brandNewTip.y };
           const result = calculateDartScore(warpedPt.x, warpedPt.y);
@@ -1351,7 +1355,7 @@ function runDartDetectionCycle(forceManual = false) {
         }
       } else {
         stableCycleCount = 0;
-        candidateTipsBuffer = [];
+        lastCandidateTip = null;
       }
     }
   } finally {
