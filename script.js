@@ -24,31 +24,31 @@ let points = [];
 let perspectiveMatrix = null;
 let cameraZoom = 1.0;
 
-// Variáveis da IA (YOLOv8n-pose 416x416)
-let yoloSession = null;
-let yoloRunning = false;
-let yoloStableCount = 0;
-let lastCandidateTip = null;
-let emptyBoardFrames = 0;
-let lastAiDiagnostic = 'IA Pronta! Aguardando calibração...';
-
 // Canvas reduzido (180px) para auto-calibração
 const calibCanvas = document.createElement('canvas');
 const calibCtx = calibCanvas.getContext('2d', { willReadFrequently: true });
 
-// Canvas de referência do fundo limpo
-const cleanRefCanvas = document.createElement('canvas');
-cleanRefCanvas.width = 500;
-cleanRefCanvas.height = 500;
-const cleanRefCtx = cleanRefCanvas.getContext('2d', { willReadFrequently: true });
-let cleanRefData = null;
+// Canvas de referência do fundo limpo (sempre o alvo VAZIO!)
+const emptyBoardCanvas = document.createElement('canvas');
+emptyBoardCanvas.width = 500;
+emptyBoardCanvas.height = 500;
+const emptyBoardCtx = emptyBoardCanvas.getContext('2d', { willReadFrequently: true });
+let emptyBoardPixels = null;
 
-const currRefCanvas = document.createElement('canvas');
-currRefCanvas.width = 500;
-currRefCanvas.height = 500;
-const currRefCtx = currRefCanvas.getContext('2d', { willReadFrequently: true });
+// Canvas do frame atual retificado
+const currBoardCanvas = document.createElement('canvas');
+currBoardCanvas.width = 500;
+currBoardCanvas.height = 500;
+const currBoardCtx = currBoardCanvas.getContext('2d', { willReadFrequently: true });
 
-const CALIB_STORAGE_KEY = 'darts_calibration_points_v12';
+// Controle de estado e estabilidade dos dardos
+let detectorRunning = false;
+let candidateTipsBuffer = [];
+let stableCycleCount = 0;
+let emptyCycleCount = 0;
+let lastDiagnostic = 'Calibre os 4 pontos da borda do alvo';
+
+const CALIB_STORAGE_KEY = 'darts_calibration_points_v13';
 
 // =========================================================
 // BOTÃO DESFAZER PONTO DE CALIBRAÇÃO
@@ -73,11 +73,10 @@ function ensureUndoPointButton() {
     homographyH = null;
     invHomographyH = null;
     perspectiveMatrix = null;
-    cleanRefData = null;
+    emptyBoardPixels = null;
     detectedTips = [];
-    registeredCamTips = [];
-    lastCandidateTip = null;
-    yoloStableCount = 0;
+    candidateTipsBuffer = [];
+    stableCycleCount = 0;
     if (btnBase) btnBase.disabled = points.length < 4;
     if (btnDetect) btnDetect.disabled = points.length < 4;
     ctxWarp.clearRect(0, 0, WARP_SIZE, WARP_SIZE);
@@ -193,7 +192,7 @@ function setMobileCanvasView(view) {
 
 window.addEventListener('DOMContentLoaded', () => {
   try {
-    ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8', 'v9', 'v10', 'v11'].forEach(v => {
+    ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8', 'v9', 'v10', 'v11', 'v12'].forEach(v => {
       localStorage.removeItem('darts_calibration_points_' + v);
     });
   } catch (e) {}
@@ -204,7 +203,7 @@ window.addEventListener('DOMContentLoaded', () => {
   buildKeypad();
   updatePlayerAppearance();
   loadCalibrationFromStorage();
-  initYoloModel();
+  startDetectionLoop();
 });
 
 function onOpenCvReady() {
@@ -214,9 +213,9 @@ function onOpenCvReady() {
 function getSensitivityConfig() {
   const val = sensitivitySlider ? parseInt(sensitivitySlider.value, 10) : 55;
   const norm = Math.max(0, Math.min(1, (val - 10) / 90));
-  const aiConfThresh = 0.42 - norm * 0.34;
-  const pixelDiffThresh = Math.round(68 - norm * 38);
-  return { val, aiConfThresh, pixelDiffThresh };
+  // Slider mais à direita = maior sensibilidade (limiar de diferença de cor menor)
+  const diffThresh = Math.round(62 - norm * 34); // de 62 (menos sensível) até 28 (mais sensível)
+  return { val, diffThresh };
 }
 
 function updateCameraStatus() {
@@ -233,16 +232,16 @@ function updateCameraStatus() {
   }
   if (points.length < 4) {
     const names = ['1: Topo (20)', '2: Direita (6)', '3: Baixo (3)', '4: Esquerda (11)'];
-    camStatusEl.textContent = `Buscando alvo ou toque em ${names[points.length]} (${points.length}/4)`;
+    camStatusEl.textContent = `Toque em ${names[points.length]} (${points.length}/4)`;
     camStatusEl.className = 'status-badge busy';
     return;
   }
-  if (yoloSession) {
-    camStatusEl.textContent = lastAiDiagnostic;
-    camStatusEl.className = 'status-badge ready';
+  if (!emptyBoardPixels) {
+    camStatusEl.textContent = 'Calibrado! Clique em "Salvar Fundo Limpo"';
+    camStatusEl.className = 'status-badge busy';
     return;
   }
-  camStatusEl.textContent = 'Alvo calibrado!';
+  camStatusEl.textContent = lastDiagnostic;
   camStatusEl.className = 'status-badge ready';
 }
 
@@ -389,10 +388,6 @@ function computeHomographyPureJS() {
   perspectiveMatrix = homographyH;
 }
 
-function transformPointWithHomography(x, y) {
-  return applyHomography(homographyH, x, y);
-}
-
 function drawWarpedToContext(targetCtx) {
   targetCtx.fillStyle = '#0f172a';
   targetCtx.fillRect(0, 0, WARP_SIZE, WARP_SIZE);
@@ -484,7 +479,7 @@ function drawTexturedTriangle(ctx, img, s0, s1, s2, d0, d1, d2) {
 }
 
 // =========================================================
-// AUTO-CALIBRAÇÃO ELÍPTICA (COMPENSA PERSPECTIVA DO TRIPÉ)
+// AUTO-CALIBRAÇÃO SEM DEFORMAR (ELIPSE REGULAR ALINHADA)
 // =========================================================
 
 function isRedOrGreenRingPixel(r, g, b) {
@@ -506,78 +501,46 @@ function tryAutoCalibrateDoubleRing() {
 
   const img = calibCtx.getImageData(0, 0, w, h).data;
 
-  // 1. Acha o centro aproximado do alvo pela nuvem de pixels vermelhos e verdes
-  let sumX = 0, sumY = 0, ringCount = 0;
-  for (let y = 8; y < h - 8; y += 2) {
-    for (let x = 8; x < w - 8; x += 2) {
+  // Encontra a caixa envolvente (bounding box) exata dos pixels vermelhos e verdes do aro duplo
+  let minX = w, maxX = 0, minY = h, maxY = 0, ringCount = 0;
+  for (let y = 6; y < h - 6; y += 2) {
+    for (let x = 6; x < w - 6; x += 2) {
       const idx = (y * w + x) * 4;
       if (isRedOrGreenRingPixel(img[idx], img[idx + 1], img[idx + 2])) {
-        sumX += x;
-        sumY += y;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
         ringCount++;
       }
     }
   }
 
-  if (ringCount < 35) return;
+  if (ringCount < 45) return;
 
-  const cx = sumX / ringCount;
-  const cy = sumY / ringCount;
+  const spanX = maxX - minX;
+  const spanY = maxY - minY;
+  if (spanX < w * 0.35 || spanY < h * 0.35) return;
 
-  // 2. Encontra os 4 extremos reais (Topo, Direita, Baixo, Esquerda) do aro duplo externo
-  // Isso corrige o achatamento elíptico quando o tripé está inclinado
-  const dirs = [
-    { dx: 0, dy: -1 }, // Topo (20)
-    { dx: 1, dy: 0 },  // Direita (6)
-    { dx: 0, dy: 1 },  // Baixo (3)
-    { dx: -1, dy: 0 }  // Esquerda (11)
+  // Garante proporção coerente para nunca esticar/deformar o alvo
+  const cx = ((minX + maxX) / 2) * scale;
+  const cy = ((minY + maxY) / 2) * scale;
+  const rx = (spanX / 2) * scale;
+  const ry = (spanY / 2) * scale;
+
+  points = [
+    { x: cx, y: cy - ry }, // 1: Topo (20)
+    { x: cx + rx, y: cy }, // 2: Direita (6)
+    { x: cx, y: cy + ry }, // 3: Baixo (3)
+    { x: cx - rx, y: cy }  // 4: Esquerda (11)
   ];
 
-  const minR = Math.min(w, h) * 0.18;
-  const maxR = Math.min(w, h) * 0.49;
-  const foundExtremes = [];
-
-  for (const dir of dirs) {
-    let outermostHit = 0;
-    for (let r = minR; r <= maxR; r += 1) {
-      // Verifica um pequeno arco (-12° a +12°) naquela direção para não cair em setor branco/preto
-      let hitsInArc = 0;
-      const baseAngle = Math.atan2(dir.dy, dir.dx);
-      for (let offDeg = -12; offDeg <= 12; offDeg += 4) {
-        const ang = baseAngle + (offDeg * Math.PI) / 180;
-        const px = Math.round(cx + Math.cos(ang) * r);
-        const py = Math.round(cy + Math.sin(ang) * r);
-        if (px >= 0 && px < w && py >= 0 && py < h) {
-          const idx = (py * w + px) * 4;
-          if (isRedOrGreenRingPixel(img[idx], img[idx + 1], img[idx + 2])) {
-            hitsInArc++;
-          }
-        }
-      }
-      if (hitsInArc >= 2) {
-        outermostHit = r;
-      }
-    }
-    foundExtremes.push(outermostHit);
-  }
-
-  // Garante que encontrou os 4 lados com dimensões coerentes
-  if (foundExtremes.every(r => r > minR)) {
-    points = [
-      { x: cx * scale, y: (cy - foundExtremes[0] - 1.5) * scale },
-      { x: (cx + foundExtremes[1] + 1.5) * scale, y: cy * scale },
-      { x: cx * scale, y: (cy + foundExtremes[2] + 1.5) * scale },
-      { x: (cx - foundExtremes[3] - 1.5) * scale, y: cy * scale }
-    ];
-
-    computeHomographyPureJS();
-    if (btnBase) btnBase.disabled = false;
-    if (btnDetect) btnDetect.disabled = false;
-    updateUndoPointButton();
-    saveCalibrationToStorage();
-    lastAiDiagnostic = 'Alvo calibrado! Ajuste fino se precisar.';
-    updateCameraStatus();
-  }
+  computeHomographyPureJS();
+  if (btnBase) btnBase.disabled = false;
+  if (btnDetect) btnDetect.disabled = false;
+  updateUndoPointButton();
+  saveCalibrationToStorage();
+  updateCameraStatus();
 }
 
 // =========================================================
@@ -634,7 +597,6 @@ canvasCam.addEventListener('pointerdown', (e) => {
       if (btnBase) btnBase.disabled = false;
       if (btnDetect) btnDetect.disabled = false;
       saveCalibrationToStorage();
-      lastAiDiagnostic = 'Alvo calibrado! Pode lançar os dardos.';
     }
     updateCameraStatus();
   }
@@ -739,7 +701,7 @@ function processLoop() {
     tryAutoCalibrateDoubleRing();
   }
 
-  if (homographyH && points.length === 4 && video.readyState >= 2 && frameSkip % 8 === 0) {
+  if (homographyH && points.length === 4 && video.readyState >= 2 && frameSkip % 6 === 0) {
     renderWarpedBoardCanvas2D();
   }
 
@@ -779,16 +741,23 @@ function drawOverlayGrid() {
   });
 }
 
+function captureEmptyBoardReference() {
+  if (!homographyH || points.length !== 4) return;
+  drawWarpedToContext(emptyBoardCtx);
+  emptyBoardPixels = emptyBoardCtx.getImageData(0, 0, WARP_SIZE, WARP_SIZE).data;
+  lastDiagnostic = 'Fundo limpo salvo! Lance os dardos.';
+}
+
 btnBase.addEventListener('click', () => {
   if (points.length !== 4) return;
   computeHomographyPureJS();
-  drawWarpedToContext(cleanRefCtx);
-  cleanRefData = cleanRefCtx.getImageData(0, 0, WARP_SIZE, WARP_SIZE).data;
+  captureEmptyBoardReference();
 
   detectedTips = [];
   registeredCamTips = [];
-  lastCandidateTip = null;
-  yoloStableCount = 0;
+  candidateTipsBuffer = [];
+  stableCycleCount = 0;
+  emptyCycleCount = 0;
   btnDetect.disabled = false;
   saveCalibrationToStorage();
 
@@ -800,7 +769,7 @@ btnBase.addEventListener('click', () => {
 
 btnDetect.addEventListener('click', () => {
   if (points.length !== 4) return;
-  runYoloFrame(true);
+  runDartDetectionCycle(true);
 });
 
 function calculateDartScore(x, y) {
@@ -912,9 +881,9 @@ function initGame() {
   currentTurnDarts = [];
   detectedTips = [];
   registeredCamTips = [];
-  lastCandidateTip = null;
-  yoloStableCount = 0;
-  emptyBoardFrames = 0;
+  candidateTipsBuffer = [];
+  stableCycleCount = 0;
+  emptyCycleCount = 0;
   historyStack = [];
   playerTurnHistory = [[], []];
 
@@ -992,9 +961,9 @@ function nextTurn() {
   currentTurnDarts = [];
   detectedTips = [];
   registeredCamTips = [];
-  lastCandidateTip = null;
-  yoloStableCount = 0;
-  emptyBoardFrames = 0;
+  candidateTipsBuffer = [];
+  stableCycleCount = 0;
+  emptyCycleCount = 0;
 
   if (numPlayers === 2) {
     currentPlayer = currentPlayer === 0 ? 1 : 0;
@@ -1051,8 +1020,8 @@ btnUndo.addEventListener('click', () => {
   detectedTips = last.tips.map(t => ({ x: t.x, y: t.y }));
   registeredCamTips = (last.camTips || []).map(t => ({ x: t.x, y: t.y }));
   playerTurnHistory = last.pHistory;
-  lastCandidateTip = null;
-  yoloStableCount = 0;
+  candidateTipsBuffer = [];
+  stableCycleCount = 0;
   btnUndo.disabled = historyStack.length === 0;
   updateScoreUI();
   updateStatus('Último dardo desfeito.');
@@ -1065,13 +1034,13 @@ btnReset.addEventListener('click', () => {
   homographyH = null;
   invHomographyH = null;
   perspectiveMatrix = null;
-  cleanRefData = null;
+  emptyBoardPixels = null;
   try { localStorage.removeItem(CALIB_STORAGE_KEY); } catch (e) {}
 
   detectedTips = [];
   registeredCamTips = [];
-  lastCandidateTip = null;
-  yoloStableCount = 0;
+  candidateTipsBuffer = [];
+  stableCycleCount = 0;
   btnBase.disabled = true;
   btnDetect.disabled = true;
   ctxWarp.clearRect(0, 0, WARP_SIZE, WARP_SIZE);
@@ -1135,48 +1104,13 @@ function manualHit(baseNum, mult) {
 }
 
 // =========================================================
-// MOTOR DE IA YOLOv8n-pose + DETECÇÃO SEQUENCIAL RÁPIDA (D1, D2, D3)
+// MOTOR DE DETECÇÃO MULTI-DARDOS (D1, D2, D3) SEM SOBRESCREVER O FUNDO LIMPO!
 // =========================================================
 
-const YOLO_SIZE = 416;
-const aiCanvas = document.createElement('canvas');
-aiCanvas.width = YOLO_SIZE;
-aiCanvas.height = YOLO_SIZE;
-const aiCtx = aiCanvas.getContext('2d', { willReadFrequently: true });
-
-const float32Buffer = new Float32Array(3 * YOLO_SIZE * YOLO_SIZE);
-
-async function initYoloModel() {
-  if (typeof ort === 'undefined' || yoloSession) return;
-  try {
-    lastAiDiagnostic = 'Carregando IA Pose (416x416)...';
-    updateCameraStatusText(lastAiDiagnostic, 'busy');
-
-    ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/';
-    ort.env.wasm.numThreads = 1;
-    ort.env.wasm.proxy = false;
-
-    yoloSession = await ort.InferenceSession.create('./best.onnx', {
-      executionProviders: ['wasm'],
-      graphOptimizationLevel: 'basic'
-    });
-
-    lastAiDiagnostic = points.length === 4
-      ? 'IA Pose Ativa! Pode lançar os dardos.'
-      : 'Buscando alvo (ou toque nos 4 pontos)...';
-    updateCameraStatusText(lastAiDiagnostic, 'ready');
-    scheduleNextYoloFrame();
-  } catch (err) {
-    lastAiDiagnostic = 'Erro IA: ' + err.message;
-    updateCameraStatusText(lastAiDiagnostic, 'busy');
-  }
-}
-
-function scheduleNextYoloFrame() {
-  setTimeout(async () => {
-    await runYoloFrame(false);
-    scheduleNextYoloFrame();
-  }, 350);
+function startDetectionLoop() {
+  setInterval(() => {
+    runDartDetectionCycle(false);
+  }, 300);
 }
 
 function updateCameraStatusText(msg, type) {
@@ -1199,48 +1133,44 @@ function isCameraMoving() {
   }
   prevMotionFrame.set(frame);
 
-  return (diffSum / (frame.length / 16)) > 24;
+  return (diffSum / (frame.length / 16)) > 22;
 }
 
-// Detecta APENAS o novo dardo comparando o frame atual com a referência do último estado salvo
-function detectNewDartByDiff() {
-  if (!cleanRefData) return null;
-  const { pixelDiffThresh } = getSensitivityConfig();
-  const currData = currRefCtx.getImageData(0, 0, WARP_SIZE, WARP_SIZE).data;
+// Encontra TODOS os clusters de dardos visíveis comparando sempre contra o ALVO VAZIO (emptyBoardPixels)
+function findAllDartTipsAgainstEmptyBoard() {
+  if (!emptyBoardPixels) return [];
+  const { diffThresh } = getSensitivityConfig();
+  const currData = currBoardCtx.getImageData(0, 0, WARP_SIZE, WARP_SIZE).data;
 
   const maxAllowedR = BOARD_RADIUS + 16;
   const step = 4;
   const gridW = Math.floor(WARP_SIZE / step);
   const activePts = [];
 
-  for (let gy = 4; gy < gridW - 4; gy++) {
+  for (let gy = 5; gy < gridW - 5; gy++) {
     const y = gy * step;
-    for (let gx = 4; gx < gridW - 4; gx++) {
+    for (let gx = 5; gx < gridW - 5; gx++) {
       const x = gx * step;
-      const distCenter = Math.hypot(x - CENTER, y - CENTER);
-      if (distCenter > maxAllowedR) continue;
-
-      // Só ignora o ponto exato (14px) da agulha anterior para permitir dardos agrupados perto!
-      if (detectedTips.some(reg => Math.hypot(reg.x - x, reg.y - y) < 14)) continue;
+      if (Math.hypot(x - CENTER, y - CENTER) > maxAllowedR) continue;
 
       const idx = (y * WARP_SIZE + x) * 4;
-      const dr = Math.abs(currData[idx] - cleanRefData[idx]);
-      const dg = Math.abs(currData[idx + 1] - cleanRefData[idx + 1]);
-      const db = Math.abs(currData[idx + 2] - cleanRefData[idx + 2]);
-      const maxChDiff = Math.max(dr, dg, db);
+      const dr = Math.abs(currData[idx] - emptyBoardPixels[idx]);
+      const dg = Math.abs(currData[idx + 1] - emptyBoardPixels[idx + 1]);
+      const db = Math.abs(currData[idx + 2] - emptyBoardPixels[idx + 2]);
+      const maxCh = Math.max(dr, dg, db);
       const avgDiff = (dr + dg + db) / 3;
 
-      if (avgDiff > pixelDiffThresh && maxChDiff > pixelDiffThresh + 8) {
-        activePts.push({ x, y, weight: avgDiff });
+      if (avgDiff > diffThresh && maxCh > diffThresh + 10) {
+        activePts.push({ x, y });
       }
     }
   }
 
-  if (activePts.length < 7) return null;
+  if (activePts.length < 6) return [];
 
-  // Agrupa pixels conectados no maior componente (o dardo recém-lançado)
+  // Separa os clusters conectados (cada dardo no alvo forma seu próprio cluster!)
   const visited = new Uint8Array(activePts.length);
-  let bestCluster = [];
+  const clusters = [];
 
   for (let i = 0; i < activePts.length; i++) {
     if (visited[i]) continue;
@@ -1254,199 +1184,177 @@ function detectNewDartByDiff() {
       cluster.push(p);
 
       for (let j = 0; j < activePts.length; j++) {
-        if (!visited[j] && Math.hypot(activePts[j].x - p.x, activePts[j].y - p.y) <= 12) {
+        if (!visited[j] && Math.hypot(activePts[j].x - p.x, activePts[j].y - p.y) <= 10) {
           visited[j] = 1;
           queue.push(j);
         }
       }
     }
 
-    if (cluster.length > bestCluster.length) {
-      bestCluster = cluster;
+    if (cluster.length >= 6 && cluster.length <= 450) {
+      clusters.push(cluster);
     }
   }
 
-  if (bestCluster.length < 7 || bestCluster.length > 350) return null;
-
-  // A extremidade mais fina/isolada do cluster (menor densidade de vizinhos) é a ponta metálica
-  let tipCandidate = null;
-  let lowestDensity = Infinity;
-
-  for (const p of bestCluster) {
-    let localNeighbors = 0;
-    for (const q of bestCluster) {
-      if (Math.hypot(p.x - q.x, p.y - q.y) <= 14) {
-        localNeighbors++;
-      }
-    }
-    if (localNeighbors < lowestDensity) {
-      lowestDensity = localNeighbors;
-      tipCandidate = p;
+  // Para cada dardo (cluster), calcula a ponta exata usando eixo principal e extremidade mais fina
+  const allFoundTips = [];
+  for (const cluster of clusters) {
+    const tip = extractPreciseTipFromCluster(cluster);
+    if (tip) {
+      allFoundTips.push(tip);
     }
   }
 
-  if (!tipCandidate) return null;
-  return { x: tipCandidate.x, y: tipCandidate.y, conf: 0.60 };
+  return allFoundTips;
 }
 
-async function runYoloFrame(forceManual = false) {
-  if (!yoloSession || yoloRunning || !cameraReady || video.readyState < 2) return;
-  if (canvasCam.width === 0 || canvasCam.height === 0) return;
+function extractPreciseTipFromCluster(cluster) {
+  // Calcula o centroide do dardo
+  let cx = 0, cy = 0;
+  for (const p of cluster) {
+    cx += p.x;
+    cy += p.y;
+  }
+  cx /= cluster.length;
+  cy /= cluster.length;
+
+  // Calcula o eixo principal (PCA 2D) do dardo alongado
+  let sxx = 0, syy = 0, sxy = 0;
+  for (const p of cluster) {
+    const dx = p.x - cx;
+    const dy = p.y - cy;
+    sxx += dx * dx;
+    syy += dy * dy;
+    sxy += dx * dy;
+  }
+
+  const angle = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+  const vx = Math.cos(angle);
+  const vy = Math.sin(angle);
+
+  // Projeta todos os pontos no eixo da pena -> agulha
+  let minT = Infinity, maxT = -Infinity;
+  const proj = cluster.map(p => {
+    const dx = p.x - cx;
+    const dy = p.y - cy;
+    const t = dx * vx + dy * vy;
+    const perp = Math.abs(dx * -vy + dy * vx);
+    if (t < minT) minT = t;
+    if (t > maxT) maxT = t;
+    return { t, perp, p };
+  });
+
+  const midT = (minT + maxT) / 2;
+  let widthA = 0, countA = 0;
+  let widthB = 0, countB = 0;
+
+  for (const item of proj) {
+    if (item.t < midT) {
+      widthA += item.perp;
+      countA++;
+    } else {
+      widthB += item.perp;
+      countB++;
+    }
+  }
+
+  const avgWidthA = countA > 0 ? widthA / countA : Infinity;
+  const avgWidthB = countB > 0 ? widthB / countB : Infinity;
+
+  // O lado com menor espessura média é a agulha (a pena é sempre mais larga!)
+  proj.sort((a, b) => a.t - b.t);
+  const tipSide = avgWidthA <= avgWidthB ? proj.slice(0, 2) : proj.slice(-2);
+
+  let tx = 0, ty = 0;
+  for (const item of tipSide) {
+    tx += item.p.x;
+    ty += item.p.y;
+  }
+
+  return {
+    x: tx / tipSide.length,
+    y: ty / tipSide.length
+  };
+}
+
+function runDartDetectionCycle(forceManual = false) {
+  if (detectorRunning || !cameraReady || video.readyState < 2) return;
   if (!forceManual && autoDetectToggle && !autoDetectToggle.checked) return;
   if (points.length < 4 || !homographyH || draggingPointIndex !== -1) return;
 
-  if (!forceManual && isCameraMoving()) {
-    yoloStableCount = 0;
-    lastCandidateTip = null;
-    updateCameraStatusText('Aguardando estabilizar...', 'busy');
+  if (!emptyBoardPixels) {
+    updateCameraStatusText('Clique em "Salvar Fundo Limpo" antes de lançar', 'busy');
     return;
   }
 
-  yoloRunning = true;
-  let inputTensor = null;
+  if (!forceManual && isCameraMoving()) {
+    stableCycleCount = 0;
+    updateCameraStatusText('Movimento detectado... aguardando parar', 'busy');
+    return;
+  }
+
+  detectorRunning = true;
   try {
-    const { aiConfThresh } = getSensitivityConfig();
+    drawWarpedToContext(currBoardCtx);
+    const currentTipsOnBoard = findAllDartTipsAgainstEmptyBoard();
+    const { val } = getSensitivityConfig();
 
-    drawWarpedToContext(currRefCtx);
-    aiCtx.drawImage(currRefCanvas, 0, 0, WARP_SIZE, WARP_SIZE, 0, 0, YOLO_SIZE, YOLO_SIZE);
+    lastDiagnostic = `Ativo • Dardos no alvo: ${currentTipsOnBoard.length} (Sens: ${val})`;
+    updateCameraStatusText(lastDiagnostic, 'ready');
 
-    const imgData = aiCtx.getImageData(0, 0, YOLO_SIZE, YOLO_SIZE).data;
-
-    const area = YOLO_SIZE * YOLO_SIZE;
-    for (let i = 0; i < area; i++) {
-      const idx = i * 4;
-      float32Buffer[i] = imgData[idx] * 0.00392156862;
-      float32Buffer[i + area] = imgData[idx + 1] * 0.00392156862;
-      float32Buffer[i + area * 2] = imgData[idx + 2] * 0.00392156862;
+    // Se o jogador retirou todos os dardos do alvo, passa o turno automaticamente
+    if (!forceManual && currentTipsOnBoard.length === 0 && currentTurnDarts.length > 0) {
+      emptyCycleCount++;
+      stableCycleCount = 0;
+      if (emptyCycleCount >= 3) {
+        emptyCycleCount = 0;
+        // Atualiza levemente o fundo limpo caso a luz ambiente tenha mudado durante a rodada
+        captureEmptyBoardReference();
+        nextTurn();
+      }
+      return;
+    } else {
+      emptyCycleCount = 0;
     }
 
-    inputTensor = new ort.Tensor('float32', float32Buffer, [1, 3, YOLO_SIZE, YOLO_SIZE]);
-    const feeds = {};
-    feeds[yoloSession.inputNames[0]] = inputTensor;
+    // Procura um dardo que esteja no alvo mas ainda não esteja em detectedTips
+    if (currentTurnDarts.length < 3) {
+      const brandNewTip = currentTipsOnBoard.find(cand =>
+        !detectedTips.some(reg => Math.hypot(reg.x - cand.x, reg.y - cand.y) < 22)
+      );
 
-    const results = await yoloSession.run(feeds);
-    const outTensor = results[yoloSession.outputNames[0]];
-    const parsed = parseYoloPoseTipsInWarp(outTensor.data, outTensor.dims, aiConfThresh);
+      if (brandNewTip) {
+        if (forceManual) {
+          stableCycleCount = 2;
+        } else if (
+          candidateTipsBuffer.length > 0 &&
+          Math.hypot(candidateTipsBuffer[0].x - brandNewTip.x, candidateTipsBuffer[0].y - brandNewTip.y) <= 14
+        ) {
+          stableCycleCount++;
+        } else {
+          candidateTipsBuffer = [brandNewTip];
+          stableCycleCount = 1;
+        }
 
-    if (outTensor.dispose) outTensor.dispose();
-    if (inputTensor.dispose) inputTensor.dispose();
+        // Confirma em 2 leituras rápidas (600ms total!)
+        if (stableCycleCount >= 2) {
+          stableCycleCount = 0;
+          candidateTipsBuffer = [];
 
-    // Verifica primeiro a IA Pose para novos dardos ainda não registrados
-    let newTipFound = parsed.tips.find(cand =>
-      !detectedTips.some(reg => Math.hypot(reg.x - cand.x, reg.y - cand.y) < 18)
-    );
+          const warpedPt = { x: brandNewTip.x, y: brandNewTip.y };
+          const result = calculateDartScore(warpedPt.x, warpedPt.y);
+          registerThrow(result);
+          detectedTips.push(warpedPt);
 
-    // Se a IA Pose não achou um novo dardo mas há Fundo Limpo salvo, usa o detector de diferença
-    if (!newTipFound && cleanRefData && currentTurnDarts.length < 3) {
-      newTipFound = detectNewDartByDiff();
+          renderWarpedBoardCanvas2D();
+          setMobileCanvasView('warp');
+        }
+      } else {
+        stableCycleCount = 0;
+        candidateTipsBuffer = [];
+      }
     }
-
-    processSingleNewTip(newTipFound, parsed.maxRawConf, forceManual);
-  } catch (e) {
-    console.error('Erro IA Pose:', e);
   } finally {
-    yoloRunning = false;
-  }
-}
-
-function parseYoloPoseTipsInWarp(data, dims, confThresh) {
-  const scale = WARP_SIZE / YOLO_SIZE;
-  const tips = [];
-  let maxRawConf = 0;
-
-  const isChannelsFirst = dims[1] < dims[2];
-  const numChannels = isChannelsFirst ? dims[1] : dims[2];
-  const numBoxes = isChannelsFirst ? dims[2] : dims[1];
-  const isPoseFormat = numChannels === 7 || numChannels === 8;
-
-  for (let i = 0; i < numBoxes; i++) {
-    let conf = 0;
-    if (isPoseFormat) {
-      conf = isChannelsFirst ? data[4 * numBoxes + i] : data[i * numChannels + 4];
-    } else {
-      const numClasses = numChannels - 4;
-      for (let c = 0; c < numClasses; c++) {
-        const cScore = isChannelsFirst
-          ? data[(4 + c) * numBoxes + i]
-          : data[i * numChannels + (4 + c)];
-        if (cScore > conf) conf = cScore;
-      }
-    }
-
-    if (conf > maxRawConf) maxRawConf = conf;
-    if (conf < confThresh) continue;
-
-    let rawX, rawY;
-    if (isPoseFormat) {
-      rawX = isChannelsFirst ? data[5 * numBoxes + i] : data[i * numChannels + 5];
-      rawY = isChannelsFirst ? data[6 * numBoxes + i] : data[i * numChannels + 6];
-    } else {
-      const boxCx = isChannelsFirst ? data[i] : data[i * numChannels];
-      const boxCy = isChannelsFirst ? data[numBoxes + i] : data[i * numChannels + 1];
-      const boxH = isChannelsFirst ? data[3 * numBoxes + i] : data[i * numChannels + 3];
-      rawX = boxCx;
-      rawY = boxCy + boxH * 0.35;
-    }
-
-    if (rawX <= 1.5 && rawY <= 1.5) {
-      rawX *= YOLO_SIZE;
-      rawY *= YOLO_SIZE;
-    }
-
-    const wx = rawX * scale;
-    const wy = rawY * scale;
-
-    if (Math.hypot(wx - CENTER, wy - CENTER) > BOARD_RADIUS + 20) continue;
-
-    const dup = tips.find(d => Math.hypot(d.x - wx, d.y - wy) < 18);
-    if (!dup) {
-      tips.push({ x: wx, y: wy, conf });
-    } else if (conf > dup.conf) {
-      dup.x = wx;
-      dup.y = wy;
-      dup.conf = conf;
-    }
-  }
-
-  return { tips, maxRawConf };
-}
-
-function processSingleNewTip(newTip, maxRawConf = 0, forceManual = false) {
-  const peakPct = Math.round(maxRawConf * 100);
-  const { val } = getSensitivityConfig();
-  lastAiDiagnostic = `IA Ativa • Dardos: ${detectedTips.length}/3 (pico: ${peakPct}% • sens: ${val})`;
-  updateCameraStatusText(lastAiDiagnostic, 'ready');
-
-  if (newTip && currentTurnDarts.length < 3) {
-    if (forceManual) {
-      yoloStableCount = 2;
-    } else if (lastCandidateTip && Math.hypot(lastCandidateTip.x - newTip.x, lastCandidateTip.y - newTip.y) <= 16) {
-      yoloStableCount++;
-    } else {
-      lastCandidateTip = { x: newTip.x, y: newTip.y };
-      yoloStableCount = 1;
-    }
-
-    if (yoloStableCount >= 2) {
-      yoloStableCount = 0;
-      lastCandidateTip = null;
-
-      const warpedPt = { x: newTip.x, y: newTip.y };
-      const result = calculateDartScore(warpedPt.x, warpedPt.y);
-      registerThrow(result);
-      detectedTips.push(warpedPt);
-
-      // Atualiza imediatamente a foto de referência para o próximo dardo (D2 e D3) ser detectado!
-      if (cleanRefData) {
-        drawWarpedToContext(cleanRefCtx);
-        cleanRefData = cleanRefCtx.getImageData(0, 0, WARP_SIZE, WARP_SIZE).data;
-      }
-
-      renderWarpedBoardCanvas2D();
-      setMobileCanvasView('warp');
-    }
-  } else {
-    yoloStableCount = 0;
-    lastCandidateTip = null;
+    detectorRunning = false;
   }
 }
