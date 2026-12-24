@@ -932,31 +932,32 @@ function manualHit(baseNum, mult) {
   }
 }
 // =========================================================
-// MOTOR DE IA (YOLOv8n ONNX - AUTO-CALIBRAÇÃO & DARDOS)
+// MOTOR DE IA OTIMIZADO (YOLOv8n ONNX)
 // =========================================================
 let yoloSession = null;
 let yoloRunning = false;
-let lastYoloDarts = [];
 let yoloStableCount = 0;
+let aiCalibratedLocked = false; // Trava os 4 pontos após calibrar para não pesar o celular
 
-// Canvas oculto 640x640 para alimentar a rede neural
 const aiCanvas = document.createElement('canvas');
 aiCanvas.width = 640;
 aiCanvas.height = 640;
 const aiCtx = aiCanvas.getContext('2d', { willReadFrequently: true });
 
 async function initYoloModel() {
-  if (typeof ort === 'undefined') return;
+  if (typeof ort === 'undefined' || yoloSession) return;
   try {
     updateCameraStatusText('Carregando IA (best.onnx)...', 'busy');
-    ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/';
+    ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr' + '.net/npm/onnxruntime-web@1.19.2/dist/';
+    ort.env.wasm.numThreads = 1; // Evita travamento em celulares sem SharedArrayBuffer
     yoloSession = await ort.InferenceSession.create('./best.onnx', {
       executionProviders: ['wasm']
     });
-    updateCameraStatusText('IA Pronta! Aponte para o alvo.', 'ready');
-    setInterval(runYoloFrame, 350); // Roda a IA ~3 vezes por segundo sem travar o celular
+    updateCameraStatus();
+    setInterval(runYoloFrame, 850); // Intervalo leve (~1.2 FPS) para câmera fluida
   } catch (err) {
-    console.warn('Modelo best.onnx não carregado, usando modo OpenCV:', err);
+    console.error('Erro ao carregar best.onnx:', err);
+    updateCameraStatusText('Erro IA: ' + err.message, 'busy');
   }
 }
 
@@ -972,15 +973,16 @@ async function runYoloFrame() {
 
   yoloRunning = true;
   try {
-    // 1. Prepara imagem 640x640 respeitando o zoom atual do canvasCam
     aiCtx.drawImage(canvasCam, 0, 0, 640, 640);
     const imgData = aiCtx.getImageData(0, 0, 640, 640).data;
 
     const float32Data = new Float32Array(3 * 640 * 640);
-    for (let i = 0; i < 640 * 640; i++) {
-      float32Data[i] = imgData[i * 4] / 255.0;               // R
-      float32Data[i + 640 * 640] = imgData[i * 4 + 1] / 255.0; // G
-      float32Data[i + 2 * 640 * 640] = imgData[i * 4 + 2] / 255.0; // B
+    const area = 640 * 640;
+    for (let i = 0; i < area; i++) {
+      const idx = i * 4;
+      float32Data[i] = imgData[idx] * 0.00392156862;
+      float32Data[i + area] = imgData[idx + 1] * 0.00392156862;
+      float32Data[i + area * 2] = imgData[idx + 2] * 0.00392156862;
     }
 
     const inputTensor = new ort.Tensor('float32', float32Data, [1, 3, 640, 640]);
@@ -988,9 +990,9 @@ async function runYoloFrame() {
     feeds[yoloSession.inputNames[0]] = inputTensor;
 
     const results = await yoloSession.run(feeds);
-    const output = results[yoloSession.outputNames[0]].data; // Shape [1, 9, 8400]
+    const outTensor = results[yoloSession.outputNames[0]];
+    const detections = parseYoloOutputAuto(outTensor.data, outTensor.dims, 0.25);
 
-    const detections = parseYoloOutput(output, 8400, 5, 0.45);
     processAiDetections(detections);
   } catch (e) {
     console.error('Erro na inferência IA:', e);
@@ -999,17 +1001,26 @@ async function runYoloFrame() {
   }
 }
 
-function parseYoloOutput(data, numBoxes, numClasses, confThresh) {
+// Detecta automaticamente o formato do tensor [1, 9, 8400] ou [1, 8400, 9] e escala
+function parseYoloOutputAuto(data, dims, confThresh) {
   const scaleX = canvasCam.width / 640;
   const scaleY = canvasCam.height / 640;
   const bestByClass = { 0: null, 1: null, 2: null, 3: null };
   const dartTips = [];
 
+  const isChannelsFirst = dims[1] < dims[2]; // [1, 9, 8400] vs [1, 8400, 9]
+  const numChannels = isChannelsFirst ? dims[1] : dims[2];
+  const numBoxes = isChannelsFirst ? dims[2] : dims[1];
+  const numClasses = numChannels - 4;
+
   for (let i = 0; i < numBoxes; i++) {
     let maxConf = 0;
     let bestCls = -1;
+
     for (let c = 0; c < numClasses; c++) {
-      const conf = data[(4 + c) * numBoxes + i];
+      const conf = isChannelsFirst
+        ? data[(4 + c) * numBoxes + i]
+        : data[i * numChannels + (4 + c)];
       if (conf > maxConf) {
         maxConf = conf;
         bestCls = c;
@@ -1018,15 +1029,23 @@ function parseYoloOutput(data, numBoxes, numClasses, confThresh) {
 
     if (maxConf < confThresh) continue;
 
-    const cx = data[0 * numBoxes + i] * scaleX;
-    const cy = data[1 * numBoxes + i] * scaleY;
+    let rawX = isChannelsFirst ? data[i] : data[i * numChannels];
+    let rawY = isChannelsFirst ? data[numBoxes + i] : data[i * numChannels + 1];
+
+    // Se vier normalizado (0..1), converte para 640
+    if (rawX <= 1.5 && rawY <= 1.5) {
+      rawX *= 640;
+      rawY *= 640;
+    }
+
+    const cx = rawX * scaleX;
+    const cy = rawY * scaleY;
 
     if (bestCls >= 0 && bestCls <= 3) {
       if (!bestByClass[bestCls] || maxConf > bestByClass[bestCls].conf) {
         bestByClass[bestCls] = { x: cx, y: cy, conf: maxConf };
       }
     } else if (bestCls === 4) {
-      // Evita duplicatas muito próximas (< 18px)
       const isDup = dartTips.some(d => Math.hypot(d.x - cx, d.y - cy) < 18);
       if (!isDup) {
         dartTips.push({ x: cx, y: cy, conf: maxConf });
@@ -1038,36 +1057,35 @@ function parseYoloOutput(data, numBoxes, numClasses, confThresh) {
 }
 
 function processAiDetections(det) {
-  // 1. Auto-calibração: se a IA achou os 4 pontos do alvo (0=Topo, 3=Direita, 1=Base, 2=Esquerda)
-  if (det.cal[0] && det.cal[3] && det.cal[1] && det.cal[2] && cvReady) {
+  // 1. Calibra o alvo automaticamente se ainda não estiver travado
+  if (!aiCalibratedLocked && det.cal[0] && det.cal[3] && det.cal[1] && det.cal[2] && cvReady) {
     points = [
-      { x: det.cal[0].x, y: det.cal[0].y }, // Topo
-      { x: det.cal[3].x, y: det.cal[3].y }, // Direita
-      { x: det.cal[1].x, y: det.cal[1].y }, // Base
-      { x: det.cal[2].x, y: det.cal[2].y }  // Esquerda
+      { x: det.cal[0].x, y: det.cal[0].y },
+      { x: det.cal[3].x, y: det.cal[3].y },
+      { x: det.cal[1].x, y: det.cal[1].y },
+      { x: det.cal[2].x, y: det.cal[2].y }
     ];
     computeHomography();
+    aiCalibratedLocked = true; // Trava para não recalcular toda hora e deixar leve
     btnBase.disabled = false;
-    updateCameraStatusText('IA: Alvo calibrado automaticamente!', 'ready');
+    updateCameraStatus();
   }
 
   if (!perspectiveMatrix || !cvReady) return;
 
-  // 2. Se o jogador retirou todos os dardos (IA vê 0 dardos após turno completo)
+  // 2. Retirada dos dardos
   if (det.tips.length === 0 && currentTurnDarts.length > 0) {
     yoloStableCount++;
-    if (yoloStableCount >= 3) {
+    if (yoloStableCount >= 2) {
       yoloStableCount = 0;
-      lastYoloDarts = [];
       nextTurn();
     }
     return;
   }
 
-  // 3. Novo dardo detectado pela IA
+  // 3. Novo dardo detectado
   if (det.tips.length > currentTurnDarts.length && currentTurnDarts.length < 3) {
     yoloStableCount++;
-    // Exige 2 leituras seguidas (~0.7s) confirmando o dardo parado antes de pontuar
     if (yoloStableCount >= 2) {
       yoloStableCount = 0;
       const newTipCam = det.tips[det.tips.length - 1];
