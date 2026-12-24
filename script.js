@@ -281,6 +281,8 @@ function computeHomography() {
   dstCoords.delete();
 }
 
+let frameSkip = 0;
+
 function processLoop() {
   if (video.videoWidth && video.videoHeight) {
     if (!cameraReady) {
@@ -293,7 +295,7 @@ function processLoop() {
     }
   }
 
-    ctxCam.clearRect(0, 0, canvasCam.width, canvasCam.height);
+  ctxCam.clearRect(0, 0, canvasCam.width, canvasCam.height);
   if (video.readyState >= 2) {
     const sw = video.videoWidth / cameraZoom;
     const sh = video.videoHeight / cameraZoom;
@@ -318,7 +320,9 @@ function processLoop() {
     ctxCam.fillText(idx + 1, pt.x, pt.y + 1);
   });
 
-  if (cvReady && perspectiveMatrix && video.readyState >= 2) {
+  // Roda o OpenCV apenas a cada 4 frames (~15 FPS) para nunca pesar o celular
+  frameSkip++;
+  if (cvReady && perspectiveMatrix && video.readyState >= 2 && frameSkip % 4 === 0) {
     let src = cv.imread(canvasCam);
     let dst = new cv.Mat();
     cv.warpPerspective(src, dst, perspectiveMatrix, new cv.Size(WARP_SIZE, WARP_SIZE));
@@ -329,7 +333,8 @@ function processLoop() {
     cv.imshow('canvasWarp', dst);
     drawOverlayGrid();
 
-    if (baseGrayMat && autoDetectToggle.checked) {
+    // Só roda o modo antigo do OpenCV se a IA não estiver carregada
+    if (!yoloSession && baseGrayMat && autoDetectToggle.checked) {
       runAutoDetection(latestCleanWarp);
     }
 
@@ -339,6 +344,7 @@ function processLoop() {
 
   requestAnimationFrame(processLoop);
 }
+
 
 function drawOverlayGrid() {
   ctxWarp.strokeStyle = 'rgba(56, 189, 248, 0.45)';
