@@ -860,6 +860,7 @@ btnNewGame.addEventListener('click', initGame);
 
 btnReset.addEventListener('click', () => {
   points = [];
+  aiCalibratedLocked = false;
   if (perspectiveMatrix) {
     perspectiveMatrix.delete();
     perspectiveMatrix = null;
