@@ -49,7 +49,7 @@ currBoardCanvas.width = 500;
 currBoardCanvas.height = 500;
 const currBoardCtx = currBoardCanvas.getContext('2d', { willReadFrequently: true });
 
-const CALIB_STORAGE_KEY = 'darts_calibration_points_v16';
+const CALIB_STORAGE_KEY = 'darts_calibration_points_v17';
 
 // =========================================================
 // BOTÃO DESFAZER PONTO DE CALIBRAÇÃO
@@ -193,7 +193,7 @@ function setMobileCanvasView(view) {
 
 window.addEventListener('DOMContentLoaded', () => {
   try {
-    ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8', 'v9', 'v10', 'v11', 'v12', 'v13', 'v14', 'v15'].forEach(v => {
+    ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8', 'v9', 'v10', 'v11', 'v12', 'v13', 'v14', 'v15', 'v16'].forEach(v => {
       localStorage.removeItem('darts_calibration_points_' + v);
     });
   } catch (e) {}
@@ -542,10 +542,11 @@ function tryAutoCalibrateDoubleRing() {
 }
 
 // =========================================================
-// TOQUE E ARRASTO NAS BOLINHAS (COM MIRA DE PRECISÃO)
+// TOQUE E ARRASTO NAS BOLINHAS (SEM TRAVAR NO PONTO 3)
 // =========================================================
 
 let draggingPointIndex = -1;
+let dragOffsetY = 0;
 
 function getCanvasCoordinates(e) {
   const rect = canvasCam.getBoundingClientRect();
@@ -568,8 +569,8 @@ function getCanvasCoordinates(e) {
   }
 
   return {
-    x: (e.clientX - rect.left + offsetX) * (canvasCam.width / renderWidth),
-    y: (e.clientY - rect.top + offsetY) * (canvasCam.height / renderHeight)
+    x: Math.max(0, Math.min(canvasCam.width, (e.clientX - rect.left + offsetX) * (canvasCam.width / renderWidth))),
+    y: Math.max(0, Math.min(canvasCam.height, (e.clientY - rect.top + offsetY) * (canvasCam.height / renderHeight)))
   };
 }
 
@@ -583,6 +584,8 @@ canvasCam.addEventListener('pointerdown', (e) => {
     const pt = points[i];
     if (Math.hypot(pos.x - pt.x, pos.y - pt.y) < 55) {
       draggingPointIndex = i;
+      // No celular (toque), sobe 22px para o dedo não tampar; no mouse (notebook), fica exato na ponta da seta!
+      dragOffsetY = e.pointerType === 'touch' ? 22 : 0;
       return;
     }
   }
@@ -605,8 +608,8 @@ canvasCam.addEventListener('pointermove', (e) => {
   e.preventDefault();
   const pos = getCanvasCoordinates(e);
   points[draggingPointIndex] = {
-    x: pos.x,
-    y: Math.max(0, pos.y - 24)
+    x: Math.max(0, Math.min(canvasCam.width, pos.x)),
+    y: Math.max(0, Math.min(canvasCam.height, pos.y - dragOffsetY))
   };
   if (points.length === 4) {
     computeHomographyPureJS();
