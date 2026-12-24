@@ -23,7 +23,7 @@ let points = [];
 let perspectiveMatrix = null;
 let cameraZoom = 1.0;
 
-// Variáveis da IA (YOLOv8n-pose 416x416 - único modelo)
+// Variáveis da IA (YOLOv8n-pose / Detection 416x416)
 let yoloSession = null;
 let yoloRunning = false;
 let yoloStableCount = 0;
@@ -33,7 +33,7 @@ let autoCalibStableFrames = 0;
 let lastCalibCenter = null;
 let lastAiDiagnostic = 'IA Pose Pronta! Aponte para o alvo...';
 
-const CALIB_STORAGE_KEY = 'darts_calibration_points_v2';
+const CALIB_STORAGE_KEY = 'darts_calibration_points_v3';
 
 function saveCalibrationToStorage() {
   if (points.length === 4) {
@@ -83,7 +83,7 @@ async function setCameraZoom(val) {
   }
 }
 
-// Matrizes de visão computacional (usadas apenas para auto-calibração rápida e homografia)
+// Matrizes de visão computacional
 let latestCleanWarp = null;
 let cleanBoardMat = null;
 let baseGrayMat = null;
@@ -96,7 +96,7 @@ let cooldownFrames = 0;
 let detectedTips = [];
 let registeredCamTips = [];
 
-// Detector leve de movimento (bloqueia falsos positivos com mão na frente)
+// Detector leve de movimento
 const motionCanvas = document.createElement('canvas');
 motionCanvas.width = 48;
 motionCanvas.height = 48;
@@ -252,9 +252,12 @@ function attachStream(stream) {
 }
 
 let draggingPointIndex = -1;
+let needsHomographyUpdate = false;
 
 function getCanvasCoordinates(e) {
   const rect = canvasCam.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) return { x: 0, y: 0 };
+
   const videoRatio = canvasCam.width / canvasCam.height;
   const boxRatio = rect.width / rect.height;
 
@@ -282,9 +285,9 @@ canvasCam.addEventListener('pointerdown', (e) => {
 
   for (let i = 0; i < points.length; i++) {
     const pt = points[i];
-    if (Math.hypot(pos.x - pt.x, pos.y - pt.y) < 38) {
+    if (Math.hypot(pos.x - pt.x, pos.y - pt.y) < 42) {
       draggingPointIndex = i;
-      canvasCam.setPointerCapture(e.pointerId);
+      try { canvasCam.setPointerCapture(e.pointerId); } catch (err) {}
       return;
     }
   }
@@ -292,7 +295,7 @@ canvasCam.addEventListener('pointerdown', (e) => {
   if (points.length < 4) {
     points.push(pos);
     if (points.length === 4) {
-      if (cvReady) computeHomography();
+      needsHomographyUpdate = true;
       if (btnBase) btnBase.disabled = false;
       saveCalibrationToStorage();
       lastAiDiagnostic = 'IA Pose Ativa! Pode lançar os dardos.';
@@ -305,22 +308,23 @@ canvasCam.addEventListener('pointermove', (e) => {
   if (draggingPointIndex === -1) return;
   const pos = getCanvasCoordinates(e);
   points[draggingPointIndex] = pos;
-
-  if (points.length === 4) {
-    if (cvReady) computeHomography();
-    saveCalibrationToStorage();
-  }
+  // Marca para recalcular com segurança no loop principal (evita travamento de memória no mobile)
+  needsHomographyUpdate = true;
 });
 
-canvasCam.addEventListener('pointerup', (e) => {
+function finishDraggingPoint(e) {
   if (draggingPointIndex !== -1) {
     draggingPointIndex = -1;
-    canvasCam.releasePointerCapture(e.pointerId);
+    try { canvasCam.releasePointerCapture(e.pointerId); } catch (err) {}
+    needsHomographyUpdate = true;
     saveCalibrationToStorage();
   }
-});
+}
 
-// Auto-calibração leve por elipse/círculo do alvo (roda apenas até travar os 4 pontos)
+canvasCam.addEventListener('pointerup', finishDraggingPoint);
+canvasCam.addEventListener('pointercancel', finishDraggingPoint);
+
+// Auto-calibração leve por elipse/círculo do alvo
 function tryAutoCalibrateBoard() {
   if (!cvReady || points.length === 4 || canvasCam.width === 0 || canvasCam.height === 0) return;
 
@@ -391,7 +395,6 @@ function tryAutoCalibrateBoard() {
       }
 
       if (autoCalibStableFrames >= 4) {
-        // Ajusta o raio para a borda externa do anel duplo (aprox. 82% da borda total preta)
         const doubleRingScale = 0.82;
         const a = (bestEllipse.size.width / 2) * doubleRingScale;
         const b = (bestEllipse.size.height / 2) * doubleRingScale;
@@ -399,7 +402,6 @@ function tryAutoCalibrateBoard() {
         const cosT = Math.cos(theta);
         const sinT = Math.sin(theta);
 
-        // Calcula os 4 pontos cardeais da elipse (Topo, Direita, Baixo, Esquerda)
         const localDirs = [
           { lx: 0, ly: -b },
           { lx: a, ly: 0 },
@@ -412,7 +414,6 @@ function tryAutoCalibrateBoard() {
           y: cy + d.lx * sinT + d.ly * cosT
         }));
 
-        // Ordena no sentido horário começando pelo ponto mais alto (Topo = 20)
         const sorted = rawCorners
           .map(p => ({ ...p, ang: Math.atan2(p.y - cy, p.x - cx) }))
           .sort((p1, p2) => p1.ang - p2.ang);
@@ -435,7 +436,7 @@ function tryAutoCalibrateBoard() {
 
         autoCalibStableFrames = 0;
         lastCalibCenter = null;
-        computeHomography();
+        needsHomographyUpdate = true;
         if (btnBase) btnBase.disabled = false;
         saveCalibrationToStorage();
         lastAiDiagnostic = 'Alvo calibrado automaticamente! IA Pose ativa.';
@@ -458,22 +459,30 @@ function tryAutoCalibrateBoard() {
 
 function computeHomography() {
   if (!cvReady || points.length !== 4) return;
-  const srcCoords = cv.matFromArray(4, 1, cv.CV_32FC2, [
-    points[0].x, points[0].y,
-    points[1].x, points[1].y,
-    points[2].x, points[2].y,
-    points[3].x, points[3].y
-  ]);
-  const dstCoords = cv.matFromArray(4, 1, cv.CV_32FC2, [
-    CENTER, CENTER - BOARD_RADIUS,
-    CENTER + BOARD_RADIUS, CENTER,
-    CENTER, CENTER + BOARD_RADIUS,
-    CENTER - BOARD_RADIUS, CENTER
-  ]);
-  if (perspectiveMatrix) perspectiveMatrix.delete();
-  perspectiveMatrix = cv.getPerspectiveTransform(srcCoords, dstCoords);
-  srcCoords.delete();
-  dstCoords.delete();
+  let srcCoords = null;
+  let dstCoords = null;
+  try {
+    srcCoords = cv.matFromArray(4, 1, cv.CV_32FC2, [
+      points[0].x, points[0].y,
+      points[1].x, points[1].y,
+      points[2].x, points[2].y,
+      points[3].x, points[3].y
+    ]);
+    dstCoords = cv.matFromArray(4, 1, cv.CV_32FC2, [
+      CENTER, CENTER - BOARD_RADIUS,
+      CENTER + BOARD_RADIUS, CENTER,
+      CENTER, CENTER + BOARD_RADIUS,
+      CENTER - BOARD_RADIUS, CENTER
+    ]);
+    const newMat = cv.getPerspectiveTransform(srcCoords, dstCoords);
+    if (perspectiveMatrix) perspectiveMatrix.delete();
+    perspectiveMatrix = newMat;
+    needsHomographyUpdate = false;
+  } catch (e) {
+  } finally {
+    if (srcCoords) srcCoords.delete();
+    if (dstCoords) dstCoords.delete();
+  }
 }
 
 let frameSkip = 0;
@@ -529,34 +538,38 @@ function processLoop() {
     });
   }
 
-  if (cvReady && points.length === 4 && !perspectiveMatrix) {
+  if (cvReady && points.length === 4 && (!perspectiveMatrix || needsHomographyUpdate)) {
     computeHomography();
   }
 
   frameSkip++;
 
-  // Se ainda não calibrado, tenta auto-calibrar a cada 8 frames (sem pesar a CPU)
   if (cvReady && points.length < 4 && video.readyState >= 2 && frameSkip % 8 === 0) {
     tryAutoCalibrateBoard();
   }
 
   if (cvReady && perspectiveMatrix && video.readyState >= 2 && frameSkip % 4 === 0) {
-    let src = cv.imread(canvasCam);
-    let dst = new cv.Mat();
-    cv.warpPerspective(src, dst, perspectiveMatrix, new cv.Size(WARP_SIZE, WARP_SIZE));
+    let src = null;
+    let dst = null;
+    try {
+      src = cv.imread(canvasCam);
+      dst = new cv.Mat();
+      cv.warpPerspective(src, dst, perspectiveMatrix, new cv.Size(WARP_SIZE, WARP_SIZE));
 
-    if (latestCleanWarp) latestCleanWarp.delete();
-    latestCleanWarp = dst.clone();
+      if (latestCleanWarp) latestCleanWarp.delete();
+      latestCleanWarp = dst.clone();
 
-    cv.imshow('canvasWarp', dst);
-    drawOverlayGrid();
+      cv.imshow('canvasWarp', dst);
+      drawOverlayGrid();
 
-    if (!yoloSession && baseGrayMat && autoDetectToggle && autoDetectToggle.checked) {
-      runAutoDetection(latestCleanWarp);
+      if (!yoloSession && baseGrayMat && autoDetectToggle && autoDetectToggle.checked) {
+        runAutoDetection(latestCleanWarp);
+      }
+    } catch (e) {
+    } finally {
+      if (src) src.delete();
+      if (dst) dst.delete();
     }
-
-    src.delete();
-    dst.delete();
   }
 
   requestAnimationFrame(processLoop);
@@ -1118,6 +1131,7 @@ btnReset.addEventListener('click', () => {
   points = [];
   autoCalibStableFrames = 0;
   lastCalibCenter = null;
+  needsHomographyUpdate = false;
   try { localStorage.removeItem(CALIB_STORAGE_KEY); } catch (e) {}
 
   if (perspectiveMatrix) {
@@ -1236,7 +1250,7 @@ function scheduleNextYoloFrame() {
   setTimeout(async () => {
     await runYoloFrame();
     scheduleNextYoloFrame();
-  }, 200);
+  }, 220);
 }
 
 function updateCameraStatusText(msg, type) {
@@ -1285,7 +1299,7 @@ async function runYoloFrame() {
   if (!yoloSession || yoloRunning || !cameraReady || video.readyState < 2) return;
   if (canvasCam.width === 0 || canvasCam.height === 0) return;
   if (autoDetectToggle && !autoDetectToggle.checked) return;
-  if (points.length < 4 || !perspectiveMatrix || !cvReady) return;
+  if (points.length < 4 || !perspectiveMatrix || !cvReady || draggingPointIndex !== -1) return;
 
   if (isCameraMoving()) {
     yoloStableCount = 0;
@@ -1333,6 +1347,9 @@ function parseYoloPoseTips(data, dims, sx, sy, cropSize, confThresh) {
   const isChannelsFirst = dims[1] < dims[2];
   const numChannels = isChannelsFirst ? dims[1] : dims[2];
   const numBoxes = isChannelsFirst ? dims[2] : dims[1];
+
+  // Se o dataset do Roboflow não tiver keypoints anotados (numChannels == 5),
+  // usa a borda inferior da caixa delimitadora (onde a ponta toca o alvo) em vez do centro
   const hasKeypoints = numChannels >= 7;
 
   for (let i = 0; i < numBoxes; i++) {
@@ -1342,13 +1359,17 @@ function parseYoloPoseTips(data, dims, sx, sy, cropSize, confThresh) {
 
     if (conf < confThresh) continue;
 
-    let rawX = hasKeypoints
-      ? (isChannelsFirst ? data[5 * numBoxes + i] : data[i * numChannels + 5])
-      : (isChannelsFirst ? data[i] : data[i * numChannels]);
-
-    let rawY = hasKeypoints
-      ? (isChannelsFirst ? data[6 * numBoxes + i] : data[i * numChannels + 6])
-      : (isChannelsFirst ? data[numBoxes + i] : data[i * numChannels + 1]);
+    let rawX, rawY;
+    if (hasKeypoints) {
+      rawX = isChannelsFirst ? data[5 * numBoxes + i] : data[i * numChannels + 5];
+      rawY = isChannelsFirst ? data[6 * numBoxes + i] : data[i * numChannels + 6];
+    } else {
+      const boxCx = isChannelsFirst ? data[i] : data[i * numChannels];
+      const boxCy = isChannelsFirst ? data[numBoxes + i] : data[i * numChannels + 1];
+      const boxH = isChannelsFirst ? data[3 * numBoxes + i] : data[i * numChannels + 3];
+      rawX = boxCx;
+      rawY = boxCy + boxH * 0.35;
+    }
 
     if (rawX <= 1.5 && rawY <= 1.5) {
       rawX *= YOLO_SIZE;
@@ -1426,11 +1447,17 @@ function processPoseDetections(tipCandidates) {
 
 function transformPointWithHomography(x, y) {
   if (!perspectiveMatrix) return null;
-  let srcPt = cv.matFromArray(1, 1, cv.CV_32FC2, [x, y]);
-  let dstPt = new cv.Mat();
-  cv.perspectiveTransform(srcPt, dstPt, perspectiveMatrix);
-  const res = { x: dstPt.data32F[0], y: dstPt.data32F[1] };
-  srcPt.delete();
-  dstPt.delete();
-  return res;
+  let srcPt = null;
+  let dstPt = null;
+  try {
+    srcPt = cv.matFromArray(1, 1, cv.CV_32FC2, [x, y]);
+    dstPt = new cv.Mat();
+    cv.perspectiveTransform(srcPt, dstPt, perspectiveMatrix);
+    return { x: dstPt.data32F[0], y: dstPt.data32F[1] };
+  } catch (e) {
+    return null;
+  } finally {
+    if (srcPt) srcPt.delete();
+    if (dstPt) dstPt.delete();
+  }
 }
