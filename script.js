@@ -985,7 +985,7 @@ function scheduleNextYoloFrame() {
   setTimeout(async () => {
     await runYoloFrame();
     scheduleNextYoloFrame();
-  }, 1500);
+  }, 900);
 }
 
 function updateCameraStatusText(msg, type) {
@@ -1022,12 +1022,11 @@ async function runYoloFrame() {
 
     const results = await yoloSession.run(feeds);
     const outTensor = results[yoloSession.outputNames.at(0)];
-    const allDetections = parseYoloAllDetections(outTensor.data, outTensor.dims, sx, sy, size, 0.18);
+    const allDetections = parseYoloAllDetections(outTensor.data, outTensor.dims, sx, sy, size, 0.25);
 
     processAiDetections(allDetections);
   } catch (e) {
-    lastAiDiagnostic = 'Erro leitura IA: ' + e.message;
-    updateCameraStatusText(lastAiDiagnostic, 'busy');
+    console.error('Erro IA:', e);
   } finally {
     yoloRunning = false;
   }
@@ -1069,7 +1068,7 @@ function parseYoloAllDetections(data, dims, sx, sy, cropSize, confThresh) {
     const cx = sx + rawX * scale;
     const cy = sy + rawY * scale;
 
-    const dup = all.find(d => d.cls === bestCls && Math.hypot(d.x - cx, d.y - cy) < 20);
+    const dup = all.find(d => d.cls === bestCls && Math.hypot(d.x - cx, d.y - cy) < 22);
     if (!dup) {
       all.push({ cls: bestCls, x: cx, y: cy, conf: maxConf });
     } else if (maxConf > dup.conf) {
@@ -1083,19 +1082,27 @@ function parseYoloAllDetections(data, dims, sx, sy, cropSize, confThresh) {
 }
 
 function processAiDetections(all) {
-  const calCandidates = all.filter(d => d.cls <= 3).sort((a, b) => b.conf - a.conf).slice(0, 4);
-  const dartCandidates = all.filter(d => d.cls === 4);
+  // Se o usuário já marcou os 4 pontos manualmente, trava imediatamente e nunca mais mexe neles!
+  if (points.length === 4 && !aiCalibratedLocked) {
+    aiCalibratedLocked = true;
+    computeHomography();
+    btnBase.disabled = false;
+  }
 
-  if (!aiCalibratedLocked) {
-    if (calCandidates.length > 0 && calCandidates.length < 4) {
-      points = calCandidates.map(p => ({ x: p.x, y: p.y }));
-    }
+  // Só tenta calibrar sozinho se não houver pontos marcados ainda
+  if (!aiCalibratedLocked && points.length === 0) {
+    const c0 = all.filter(d => d.cls === 0).sort((a, b) => b.conf - a.conf).at(0);
+    const c1 = all.filter(d => d.cls === 1).sort((a, b) => b.conf - a.conf).at(0);
+    const c2 = all.filter(d => d.cls === 2).sort((a, b) => b.conf - a.conf).at(0);
+    const c3 = all.filter(d => d.cls === 3).sort((a, b) => b.conf - a.conf).at(0);
 
-    if (calCandidates.length === 4 && cvReady) {
-      const cx = calCandidates.reduce((s, p) => s + p.x, 0) / 4;
-      const cy = calCandidates.reduce((s, p) => s + p.y, 0) / 4;
+    if (c0 && c1 && c2 && c3 && cvReady) {
+      // Ordena geometricamente: Topo, Direita, Base, Esquerda
+      const raw4 = new Array(c0, c1, c2, c3);
+      const cx = raw4.reduce((s, p) => s + p.x, 0) / 4;
+      const cy = raw4.reduce((s, p) => s + p.y, 0) / 4;
 
-      const sortedByAngle = calCandidates.map(p => {
+      const sortedByAngle = raw4.map(p => {
         let ang = Math.atan2(p.y - cy, p.x - cx) * (180 / Math.PI) + 90;
         if (ang < 0) ang += 360;
         return { x: p.x, y: p.y, ang };
@@ -1105,16 +1112,22 @@ function processAiDetections(all) {
       computeHomography();
       aiCalibratedLocked = true;
       btnBase.disabled = false;
-      lastAiDiagnostic = 'IA: Alvo calibrado! Pode lançar.';
+      lastAiDiagnostic = 'IA: Alvo calibrado e travado!';
       updateCameraStatusText(lastAiDiagnostic, 'ready');
     } else {
-      lastAiDiagnostic = `IA: ${calCandidates.length}/4 pts | Dardos: ${dartCandidates.length}`;
+      const seen = all.map(d => `c${d.cls}`).join(',');
+      lastAiDiagnostic = `IA aguardando alvo (viu: ${seen || 'nada'})`;
       updateCameraStatusText(lastAiDiagnostic, 'busy');
       return;
     }
   }
 
   if (!perspectiveMatrix || !cvReady) return;
+
+  // Detecta dardos (classe 4)
+  const dartCandidates = all.filter(d => d.cls === 4);
+  lastAiDiagnostic = `IA Ativa • Dardos vistos: ${dartCandidates.length}`;
+  updateCameraStatusText(lastAiDiagnostic, 'ready');
 
   if (dartCandidates.length === 0 && currentTurnDarts.length > 0) {
     yoloStableCount++;
