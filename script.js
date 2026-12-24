@@ -1088,52 +1088,53 @@ function processAiDetections(all) {
     btnBase.disabled = false;
   }
 
-  // Descobre se os cantos são classes (1,2,3,4) ou (0,1,2,3)
-  const hasClass4Corner = all.some(d => d.cls === 4);
-  const c1Id = hasClass4Corner ? 1 : 0; // Topo (20)
-  const c2Id = hasClass4Corner ? 2 : 1; // Direita (6)
-  const c3Id = hasClass4Corner ? 3 : 2; // Base (3)
-  const c4Id = hasClass4Corner ? 4 : 3; // Esquerda (11)
-  const dartClass = hasClass4Corner ? 0 : 4;
+  // No seu modelo best.onnx: 0 = dardo, 1 = c1(20), 2 = c2(6), 3 = c3(3), 4 = c4(11)
+  // (Se no seu treino c1..c4 forem 0..3 e dardo for 4, troque os números abaixo)
+  const c1Id = 1; // Topo (20)
+  const c2Id = 2; // Direita (6)
+  const c3Id = 3; // Base (3)
+  const c4Id = 4; // Esquerda (11)
+  const dartClass = 0;
 
   if (!aiCalibratedLocked && points.length < 4) {
-    const p1 = all.filter(d => d.cls === c1Id).sort((a, b) => b.conf - a.conf).at(0);
-    const p2 = all.filter(d => d.cls === c2Id).sort((a, b) => b.conf - a.conf).at(0);
-    const p3 = all.filter(d => d.cls === c3Id).sort((a, b) => b.conf - a.conf).at(0);
-    const p4 = all.filter(d => d.cls === c4Id).sort((a, b) => b.conf - a.conf).at(0);
+    // Filtra apenas detecções firmes (>= 0.40) para não pegar ruído no meio do alvo
+    const p1 = all.filter(d => d.cls === c1Id && d.conf >= 0.40).sort((a, b) => b.conf - a.conf).at(0);
+    const p2 = all.filter(d => d.cls === c2Id && d.conf >= 0.40).sort((a, b) => b.conf - a.conf).at(0);
+    const p3 = all.filter(d => d.cls === c3Id && d.conf >= 0.40).sort((a, b) => b.conf - a.conf).at(0);
+    const p4 = all.filter(d => d.cls === c4Id && d.conf >= 0.40).sort((a, b) => b.conf - a.conf).at(0);
 
-    const detectedCount = [p1, p2, p3, p4].filter(Boolean).length;
+    if (p1 && p2 && p3 && p4 && cvReady) {
+      const distVertical = Math.hypot(p1.x - p3.x, p1.y - p3.y);
+      const distHorizontal = Math.hypot(p2.x - p4.x, p2.y - p4.y);
+      const minBoardSpan = Math.min(canvasCam.width, canvasCam.height) * 0.35;
 
-    // Só trava quando enxergar os 4 cantos reais ou 3 cantos bem definidos
-    if (detectedCount >= 3 && cvReady) {
-      let final1 = p1 ? { x: p1.x, y: p1.y } : null;
-      let final2 = p2 ? { x: p2.x, y: p2.y } : null;
-      let final3 = p3 ? { x: p3.x, y: p3.y } : null;
-      let final4 = p4 ? { x: p4.x, y: p4.y } : null;
+      // Valida se os 4 pontos estão realmente nas bordas opostas do alvo (e não agrupados no meio)
+      const isValidGeometry =
+        distVertical > minBoardSpan &&
+        distHorizontal > minBoardSpan &&
+        p1.y < p3.y && // c1 (20) acima de c3 (3)
+        p4.x < p2.x;   // c4 (11) à esquerda de c2 (6)
 
-      // Se faltar exatamente 1 ponto, calcula o oposto usando o eixo central dos outros 3
-      if (!final1 && final2 && final3 && final4) {
-        final1 = { x: final2.x + final4.x - final3.x, y: final2.y + final4.y - final3.y };
-      } else if (!final2 && final1 && final3 && final4) {
-        final2 = { x: final1.x + final3.x - final4.x, y: final1.y + final3.y - final4.y };
-      } else if (!final3 && final1 && final2 && final4) {
-        final3 = { x: final2.x + final4.x - final1.x, y: final2.y + final4.y - final1.y };
-      } else if (!final4 && final1 && final2 && final3) {
-        final4 = { x: final1.x + final3.x - final2.x, y: final1.y + final3.y - final2.y };
-      }
-
-      if (final1 && final2 && final3 && final4) {
-        // Ordem fixa exata: 1=Topo(20), 2=Direita(6), 3=Base(3), 4=Esquerda(11)
-        points = new Array(final1, final2, final3, final4);
+      if (isValidGeometry) {
+        points = new Array(
+          { x: p1.x, y: p1.y },
+          { x: p2.x, y: p2.y },
+          { x: p3.x, y: p3.y },
+          { x: p4.x, y: p4.y }
+        );
         computeHomography();
         aiCalibratedLocked = true;
         btnBase.disabled = false;
         lastAiDiagnostic = 'IA: Alvo calibrado e travado!';
         updateCameraStatusText(lastAiDiagnostic, 'ready');
+      } else {
+        lastAiDiagnostic = 'IA: Ajustando enquadramento dos 4 pontos...';
+        updateCameraStatusText(lastAiDiagnostic, 'busy');
+        return;
       }
     } else {
-      const seen = all.map(d => `c${d.cls}`).join(',');
-      lastAiDiagnostic = `IA aguardando alvo (viu: ${seen || 'nada'})`;
+      const seen = all.filter(d => d.conf >= 0.35).map(d => `c${d.cls}(${Math.round(d.conf * 100)}%)`).join(', ');
+      lastAiDiagnostic = `IA buscando 4 cantos (viu: ${seen || 'nada'})`;
       updateCameraStatusText(lastAiDiagnostic, 'busy');
       return;
     }
@@ -1141,7 +1142,7 @@ function processAiDetections(all) {
 
   if (!perspectiveMatrix || !cvReady) return;
 
-  const dartCandidates = all.filter(d => d.cls === dartClass);
+  const dartCandidates = all.filter(d => d.cls === dartClass && d.conf >= 0.35);
   lastAiDiagnostic = `IA Ativa • Dardos vistos: ${dartCandidates.length}`;
   updateCameraStatusText(lastAiDiagnostic, 'ready');
 
@@ -1172,7 +1173,6 @@ function processAiDetections(all) {
     yoloStableCount = 0;
   }
 }
-
 
 function transformPointWithHomography(x, y) {
   if (!perspectiveMatrix) return null;
