@@ -16,7 +16,6 @@ const playerCountEl = document.getElementById('playerCount');
 const autoDetectToggle = document.getElementById('autoDetectToggle');
 const sensitivitySlider = document.getElementById('sensitivitySlider');
 
-let cvReady = false;
 let cameraReady = false;
 let cameraErrorMsg = '';
 let loopStarted = false;
@@ -160,6 +159,7 @@ let scores = [501, 501];
 let turnStartScore = 501;
 let currentTurnDarts = [];
 let historyStack = [];
+let gameFinished = false;
 
 const WARP_SIZE = 500;
 const CENTER = WARP_SIZE / 2;
@@ -206,9 +206,6 @@ window.addEventListener('DOMContentLoaded', () => {
   startDetectionLoop();
 });
 
-function onOpenCvReady() {
-  cvReady = true;
-}
 
 function getSensitivityConfig() {
   const val = sensitivitySlider ? parseInt(sensitivitySlider.value, 10) : 55;
@@ -882,6 +879,7 @@ function initGame() {
   stableCycleCount = 0;
   emptyCycleCount = 0;
   historyStack = [];
+  gameFinished = false;
   playerTurnHistory = [[], []];
 
   const isSingle = numPlayers === 1;
@@ -899,13 +897,16 @@ function initGame() {
 }
 
 function registerThrow(result) {
+  if (gameFinished || currentTurnDarts.length >= 3) return;
+
   historyStack.push({
     player: currentPlayer,
     scores: [scores[0], scores[1]],
     darts: [...currentTurnDarts],
     tips: detectedTips.map(t => ({ x: t.x, y: t.y })),
     camTips: registeredCamTips.map(t => ({ x: t.x, y: t.y })),
-    pHistory: [[...playerTurnHistory[0]], [...playerTurnHistory[1]]]
+    pHistory: [[...playerTurnHistory[0]], [...playerTurnHistory[1]]],
+    gameFinished
   });
   btnUndo.disabled = false;
 
@@ -930,6 +931,7 @@ function registerThrow(result) {
     if (remaining === 0 && result.isDouble) {
       saveCompletedTurnToHistory(false);
       updateScoreUI();
+      gameFinished = true;
       const winnerName = document.getElementById(currentPlayer === 0 ? 'p1NameInput' : 'p2NameInput').value;
       updateStatus(`🏆 ${winnerName.toUpperCase()} VENCEU!`, 'ready');
       return;
@@ -955,6 +957,7 @@ function saveCompletedTurnToHistory(isBust) {
 }
 
 function nextTurn() {
+  if (gameFinished) return;
   currentTurnDarts = [];
   detectedTips = [];
   registeredCamTips = [];
@@ -1017,6 +1020,7 @@ btnUndo.addEventListener('click', () => {
   detectedTips = last.tips.map(t => ({ x: t.x, y: t.y }));
   registeredCamTips = (last.camTips || []).map(t => ({ x: t.x, y: t.y }));
   playerTurnHistory = last.pHistory;
+  gameFinished = Boolean(last.gameFinished);
   lastCandidateTip = null;
   stableCycleCount = 0;
   btnUndo.disabled = historyStack.length === 0;
