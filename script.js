@@ -24,11 +24,19 @@ let points = [];
 let perspectiveMatrix = null;
 let cameraZoom = 1.0;
 
+// Variáveis da IA (best.onnx - YOLOv8n-pose 416x416)
+let yoloSession = null;
+let yoloRunning = false;
+let lastCandidateTip = null;
+let stableCycleCount = 0;
+let emptyCycleCount = 0;
+let lastAiDiagnostic = 'Carregando modelo best.onnx...';
+
 // Canvas reduzido (180px) para auto-calibração
 const calibCanvas = document.createElement('canvas');
 const calibCtx = calibCanvas.getContext('2d', { willReadFrequently: true });
 
-// Canvas de referência do fundo limpo (sempre o alvo VAZIO!)
+// Canvas de referência do fundo limpo (opcional como reforço)
 const emptyBoardCanvas = document.createElement('canvas');
 emptyBoardCanvas.width = 500;
 emptyBoardCanvas.height = 500;
@@ -41,14 +49,7 @@ currBoardCanvas.width = 500;
 currBoardCanvas.height = 500;
 const currBoardCtx = currBoardCanvas.getContext('2d', { willReadFrequently: true });
 
-// Controle de estado e estabilidade dos dardos
-let detectorRunning = false;
-let lastCandidateTip = null;
-let stableCycleCount = 0;
-let emptyCycleCount = 0;
-let lastDiagnostic = 'Calibre os 4 pontos da borda do alvo';
-
-const CALIB_STORAGE_KEY = 'darts_calibration_points_v15';
+const CALIB_STORAGE_KEY = 'darts_calibration_points_v16';
 
 // =========================================================
 // BOTÃO DESFAZER PONTO DE CALIBRAÇÃO
@@ -192,7 +193,7 @@ function setMobileCanvasView(view) {
 
 window.addEventListener('DOMContentLoaded', () => {
   try {
-    ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8', 'v9', 'v10', 'v11', 'v12', 'v13', 'v14'].forEach(v => {
+    ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8', 'v9', 'v10', 'v11', 'v12', 'v13', 'v14', 'v15'].forEach(v => {
       localStorage.removeItem('darts_calibration_points_' + v);
     });
   } catch (e) {}
@@ -203,7 +204,7 @@ window.addEventListener('DOMContentLoaded', () => {
   buildKeypad();
   updatePlayerAppearance();
   loadCalibrationFromStorage();
-  startDetectionLoop();
+  initYoloModel();
 });
 
 function onOpenCvReady() {
@@ -213,8 +214,9 @@ function onOpenCvReady() {
 function getSensitivityConfig() {
   const val = sensitivitySlider ? parseInt(sensitivitySlider.value, 10) : 55;
   const norm = Math.max(0, Math.min(1, (val - 10) / 90));
+  const aiConfThresh = 0.35 - norm * 0.32;
   const diffThresh = Math.round(64 - norm * 32);
-  return { val, diffThresh };
+  return { val, aiConfThresh, diffThresh };
 }
 
 function updateCameraStatus() {
@@ -235,12 +237,7 @@ function updateCameraStatus() {
     camStatusEl.className = 'status-badge busy';
     return;
   }
-  if (!emptyBoardPixels) {
-    camStatusEl.textContent = 'Calibrado! Clique em "Salvar Fundo Limpo"';
-    camStatusEl.className = 'status-badge busy';
-    return;
-  }
-  camStatusEl.textContent = lastDiagnostic;
+  camStatusEl.textContent = lastAiDiagnostic;
   camStatusEl.className = 'status-badge ready';
 }
 
@@ -385,6 +382,10 @@ function computeHomographyPureJS() {
   homographyH = buildHomographyMatrix(points, dstPts);
   invHomographyH = buildHomographyMatrix(dstPts, points);
   perspectiveMatrix = homographyH;
+}
+
+function transformPointWithHomography(x, y) {
+  return applyHomography(homographyH, x, y);
 }
 
 function drawWarpedToContext(targetCtx) {
@@ -742,7 +743,6 @@ function captureEmptyBoardReference() {
   if (!homographyH || points.length !== 4) return;
   drawWarpedToContext(emptyBoardCtx);
   emptyBoardPixels = emptyBoardCtx.getImageData(0, 0, WARP_SIZE, WARP_SIZE).data;
-  lastDiagnostic = 'Fundo limpo salvo! Lance os dardos.';
 }
 
 btnBase.addEventListener('click', () => {
@@ -766,7 +766,7 @@ btnBase.addEventListener('click', () => {
 
 btnDetect.addEventListener('click', () => {
   if (points.length !== 4) return;
-  runDartDetectionCycle(true);
+  runYoloFrame(true);
 });
 
 function calculateDartScore(x, y) {
@@ -1101,13 +1101,53 @@ function manualHit(baseNum, mult) {
 }
 
 // =========================================================
-// MOTOR DE DETECÇÃO RÁPIDO COM RESET CONFIÁVEL AO LIMPAR O ALVO
+// MOTOR ATIVO DA SUA IA (best.onnx - YOLOv8n-pose 416x416)
 // =========================================================
 
-function startDetectionLoop() {
-  setInterval(() => {
-    runDartDetectionCycle(false);
-  }, 160);
+const YOLO_SIZE = 416;
+const aiCanvas = document.createElement('canvas');
+aiCanvas.width = YOLO_SIZE;
+aiCanvas.height = YOLO_SIZE;
+const aiCtx = aiCanvas.getContext('2d', { willReadFrequently: true });
+
+const float32Buffer = new Float32Array(3 * YOLO_SIZE * YOLO_SIZE);
+
+async function initYoloModel() {
+  if (typeof ort === 'undefined') {
+    lastAiDiagnostic = 'ERRO: onnxruntime-web não carregou';
+    updateCameraStatusText(lastAiDiagnostic, 'busy');
+    return;
+  }
+  if (yoloSession) return;
+
+  try {
+    lastAiDiagnostic = 'Carregando best.onnx...';
+    updateCameraStatusText(lastAiDiagnostic, 'busy');
+
+    ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/';
+    ort.env.wasm.numThreads = 1;
+    ort.env.wasm.proxy = false;
+
+    yoloSession = await ort.InferenceSession.create('./best.onnx', {
+      executionProviders: ['wasm'],
+      graphOptimizationLevel: 'basic'
+    });
+
+    const outMeta = yoloSession.outputNames[0];
+    lastAiDiagnostic = `IA best.onnx ATIVA! (${outMeta})`;
+    updateCameraStatusText(lastAiDiagnostic, 'ready');
+    scheduleNextYoloFrame();
+  } catch (err) {
+    lastAiDiagnostic = 'Erro ao abrir best.onnx: ' + err.message;
+    updateCameraStatusText(lastAiDiagnostic, 'busy');
+  }
+}
+
+function scheduleNextYoloFrame() {
+  setTimeout(async () => {
+    await runYoloFrame(false);
+    scheduleNextYoloFrame();
+  }, 260);
 }
 
 function updateCameraStatusText(msg, type) {
@@ -1133,194 +1173,131 @@ function isCameraMoving() {
   return (diffSum / (frame.length / 16)) > 24;
 }
 
-function findDartClustersAgainstEmptyBoard() {
-  if (!emptyBoardPixels) return [];
-  const { diffThresh } = getSensitivityConfig();
-  const currData = currBoardCtx.getImageData(0, 0, WARP_SIZE, WARP_SIZE).data;
+function parseBestOnnxOutput(data, dims, confThresh) {
+  const tips = [];
+  let maxRawConf = 0;
 
-  const maxAllowedR = BOARD_RADIUS + 16;
-  const step = 4;
-  const gridW = Math.floor(WARP_SIZE / step);
-  const activePts = [];
+  const isChannelsFirst = dims[1] < dims[2];
+  const numChannels = isChannelsFirst ? dims[1] : dims[2];
+  const numBoxes = isChannelsFirst ? dims[2] : dims[1];
+  const isPose = numChannels === 7 || numChannels === 8;
 
-  for (let gy = 5; gy < gridW - 5; gy++) {
-    const y = gy * step;
-    for (let gx = 5; gx < gridW - 5; gx++) {
-      const x = gx * step;
-      if (Math.hypot(x - CENTER, y - CENTER) > maxAllowedR) continue;
-
-      const idx = (y * WARP_SIZE + x) * 4;
-      const r0 = emptyBoardPixels[idx], g0 = emptyBoardPixels[idx + 1], b0 = emptyBoardPixels[idx + 2];
-      const r1 = currData[idx], g1 = currData[idx + 1], b1 = currData[idx + 2];
-
-      const dr = Math.abs(r1 - r0);
-      const dg = Math.abs(g1 - g0);
-      const db = Math.abs(b1 - b0);
-      const avgDiff = (dr + dg + db) / 3;
-
-      if (avgDiff <= diffThresh) continue;
-
-      const lum0 = Math.max(1, r0 + g0 + b0);
-      const lum1 = Math.max(1, r1 + g1 + b1);
-      const chromaShift = (
-        Math.abs((r1 / lum1) - (r0 / lum0)) +
-        Math.abs((g1 / lum1) - (g0 / lum0)) +
-        Math.abs((b1 / lum1) - (b0 / lum0))
-      ) * 255;
-
-      if (chromaShift > 16 || avgDiff > diffThresh + 24) {
-        activePts.push({ x, y });
-      }
-    }
-  }
-
-  if (activePts.length < 5) return [];
-
-  const visited = new Uint8Array(activePts.length);
-  const clusters = [];
-
-  for (let i = 0; i < activePts.length; i++) {
-    if (visited[i]) continue;
-    const cluster = [];
-    const queue = [i];
-    visited[i] = 1;
-
-    while (queue.length > 0) {
-      const currIdx = queue.shift();
-      const p = activePts[currIdx];
-      cluster.push(p);
-
-      for (let j = 0; j < activePts.length; j++) {
-        if (!visited[j] && Math.hypot(activePts[j].x - p.x, activePts[j].y - p.y) <= 10) {
-          visited[j] = 1;
-          queue.push(j);
-        }
-      }
-    }
-
-    if (cluster.length >= 5 && cluster.length <= 420) {
-      clusters.push(cluster);
-    }
-  }
-
-  const allFoundTips = [];
-  for (const cluster of clusters) {
-    const tip = extractPreciseTipFromCluster(cluster);
-    if (tip) {
-      allFoundTips.push(tip);
-    }
-  }
-
-  return allFoundTips;
-}
-
-function extractPreciseTipFromCluster(cluster) {
-  let cx = 0, cy = 0;
-  for (const p of cluster) {
-    cx += p.x;
-    cy += p.y;
-  }
-  cx /= cluster.length;
-  cy /= cluster.length;
-
-  let sxx = 0, syy = 0, sxy = 0;
-  for (const p of cluster) {
-    const dx = p.x - cx;
-    const dy = p.y - cy;
-    sxx += dx * dx;
-    syy += dy * dy;
-    sxy += dx * dy;
-  }
-
-  const angle = 0.5 * Math.atan2(2 * sxy, sxx - syy);
-  const vx = Math.cos(angle);
-  const vy = Math.sin(angle);
-
-  let minT = Infinity, maxT = -Infinity;
-  const proj = cluster.map(p => {
-    const dx = p.x - cx;
-    const dy = p.y - cy;
-    const t = dx * vx + dy * vy;
-    const perp = Math.abs(dx * -vy + dy * vx);
-    if (t < minT) minT = t;
-    if (t > maxT) maxT = t;
-    return { t, perp, p };
-  });
-
-  const midT = (minT + maxT) / 2;
-  let widthA = 0, countA = 0;
-  let widthB = 0, countB = 0;
-
-  for (const item of proj) {
-    if (item.t < midT) {
-      widthA += item.perp;
-      countA++;
+  for (let i = 0; i < numBoxes; i++) {
+    let conf = 0;
+    if (isPose) {
+      conf = isChannelsFirst ? data[4 * numBoxes + i] : data[i * numChannels + 4];
     } else {
-      widthB += item.perp;
-      countB++;
+      const numClasses = numChannels - 4;
+      for (let c = 0; c < numClasses; c++) {
+        const cVal = isChannelsFirst
+          ? data[(4 + c) * numBoxes + i]
+          : data[i * numChannels + (4 + c)];
+        if (cVal > conf) conf = cVal;
+      }
+    }
+
+    if (conf > maxRawConf) maxRawConf = conf;
+    if (conf < confThresh) continue;
+
+    let rawX, rawY;
+    if (isPose) {
+      rawX = isChannelsFirst ? data[5 * numBoxes + i] : data[i * numChannels + 5];
+      rawY = isChannelsFirst ? data[6 * numBoxes + i] : data[i * numChannels + 6];
+    } else {
+      rawX = isChannelsFirst ? data[i] : data[i * numChannels];
+      rawY = isChannelsFirst ? data[numBoxes + i] : data[i * numChannels + 1];
+    }
+
+    if (rawX <= 1.5 && rawY <= 1.5) {
+      rawX *= YOLO_SIZE;
+      rawY *= YOLO_SIZE;
+    }
+
+    const camX = (rawX / YOLO_SIZE) * canvasCam.width;
+    const camY = (rawY / YOLO_SIZE) * canvasCam.height;
+
+    const warped = transformPointWithHomography(camX, camY);
+    if (!warped) continue;
+
+    if (Math.hypot(warped.x - CENTER, warped.y - CENTER) > BOARD_RADIUS + 22) continue;
+
+    const dup = tips.find(t => Math.hypot(t.x - warped.x, t.y - warped.y) < 18);
+    if (!dup) {
+      tips.push({ x: warped.x, y: warped.y, conf, isPose });
+    } else if (conf > dup.conf) {
+      dup.x = warped.x;
+      dup.y = warped.y;
+      dup.conf = conf;
     }
   }
 
-  const avgWidthA = countA > 0 ? widthA / countA : Infinity;
-  const avgWidthB = countB > 0 ? widthB / countB : Infinity;
-
-  proj.sort((a, b) => a.t - b.t);
-  const tipSide = avgWidthA <= avgWidthB ? proj.slice(0, 2) : proj.slice(-2);
-
-  let tx = 0, ty = 0;
-  for (const item of tipSide) {
-    tx += item.p.x;
-    ty += item.p.y;
-  }
-
-  return {
-    x: tx / tipSide.length,
-    y: ty / tipSide.length
-  };
+  return { tips, maxRawConf, numChannels, isPose };
 }
 
-function runDartDetectionCycle(forceManual = false) {
-  if (detectorRunning || !cameraReady || video.readyState < 2) return;
+async function runYoloFrame(forceManual = false) {
+  if (!yoloSession || yoloRunning || !cameraReady || video.readyState < 2) return;
+  if (canvasCam.width === 0 || canvasCam.height === 0) return;
   if (!forceManual && autoDetectToggle && !autoDetectToggle.checked) return;
   if (points.length < 4 || !homographyH || draggingPointIndex !== -1) return;
 
-  if (!emptyBoardPixels) {
-    updateCameraStatusText('Clique em "Salvar Fundo Limpo" antes de lançar', 'busy');
-    return;
-  }
-
   if (!forceManual && isCameraMoving()) {
     stableCycleCount = 0;
-    updateCameraStatusText('Movimento detectado... aguardando parar', 'busy');
+    updateCameraStatusText('Movimento na frente da câmera...', 'busy');
     return;
   }
 
-  detectorRunning = true;
+  yoloRunning = true;
+  let inputTensor = null;
   try {
-    drawWarpedToContext(currBoardCtx);
-    const currentTipsOnBoard = findDartClustersAgainstEmptyBoard();
-    const { val } = getSensitivityConfig();
+    const { val, aiConfThresh } = getSensitivityConfig();
 
-    // Verifica quantos dos dardos já registrados ainda continuam espetados no alvo
-    const remainingRegisteredDarts = detectedTips.filter(reg =>
-      currentTipsOnBoard.some(curr => Math.hypot(curr.x - reg.x, curr.y - reg.y) < 35)
+    const sw = video.videoWidth / cameraZoom;
+    const sh = video.videoHeight / cameraZoom;
+    const sx = (video.videoWidth - sw) / 2;
+    const sy = (video.videoHeight - sh) / 2;
+    aiCtx.drawImage(video, sx, sy, sw, sh, 0, 0, YOLO_SIZE, YOLO_SIZE);
+
+    const imgData = aiCtx.getImageData(0, 0, YOLO_SIZE, YOLO_SIZE).data;
+    const area = YOLO_SIZE * YOLO_SIZE;
+
+    for (let i = 0; i < area; i++) {
+      const idx = i * 4;
+      float32Buffer[i] = imgData[idx] * 0.00392156862;
+      float32Buffer[i + area] = imgData[idx + 1] * 0.00392156862;
+      float32Buffer[i + area * 2] = imgData[idx + 2] * 0.00392156862;
+    }
+
+    inputTensor = new ort.Tensor('float32', float32Buffer, [1, 3, YOLO_SIZE, YOLO_SIZE]);
+    const feeds = {};
+    feeds[yoloSession.inputNames[0]] = inputTensor;
+
+    const results = await yoloSession.run(feeds);
+    const outTensor = results[yoloSession.outputNames[0]];
+    const parsed = parseBestOnnxOutput(outTensor.data, outTensor.dims, aiConfThresh);
+
+    if (outTensor.dispose) outTensor.dispose();
+    if (inputTensor.dispose) inputTensor.dispose();
+
+    const modeTag = parsed.isPose ? 'Pose' : `Box(${parsed.numChannels}ch)`;
+    const peakPct = Math.round(parsed.maxRawConf * 100);
+
+    const remainingRegistered = detectedTips.filter(reg =>
+      parsed.tips.some(curr => Math.hypot(curr.x - reg.x, curr.y - reg.y) < 35)
     ).length;
 
     if (currentTurnDarts.length >= 3) {
-      lastDiagnostic = `Retire os dardos do alvo (restam: ${remainingRegisteredDarts})`;
-      updateCameraStatusText(lastDiagnostic, 'busy');
+      lastAiDiagnostic = `IA ${modeTag} • Retire os dardos (restam: ${remainingRegistered})`;
+      updateCameraStatusText(lastAiDiagnostic, 'busy');
     } else {
-      lastDiagnostic = `Ativo • Dardos no alvo: ${currentTipsOnBoard.length} (Sens: ${val})`;
-      updateCameraStatusText(lastDiagnostic, 'ready');
+      lastAiDiagnostic = `IA ${modeTag} • Vistos: ${parsed.tips.length} | Pico: ${peakPct}% (Sens: ${val})`;
+      updateCameraStatusText(lastAiDiagnostic, 'ready');
     }
 
-    // Se você retirou os dardos (nenhum dardo registrado permanece no local), reseta o turno e recalibra o fundo!
-    if (!forceManual && currentTurnDarts.length > 0 && remainingRegisteredDarts === 0 && currentTipsOnBoard.length <= 1) {
+    if (!forceManual && currentTurnDarts.length > 0 && remainingRegistered === 0 && parsed.tips.length === 0) {
       emptyCycleCount++;
       stableCycleCount = 0;
-      if (emptyCycleCount >= 2) {
+      if (emptyCycleCount >= 3) {
         emptyCycleCount = 0;
-        captureEmptyBoardReference();
         nextTurn();
         renderWarpedBoardCanvas2D();
       }
@@ -1330,7 +1307,7 @@ function runDartDetectionCycle(forceManual = false) {
     }
 
     if (currentTurnDarts.length < 3) {
-      const brandNewTip = currentTipsOnBoard.find(cand =>
+      const brandNewTip = parsed.tips.find(cand =>
         !detectedTips.some(reg => Math.hypot(reg.x - cand.x, reg.y - cand.y) < 22)
       );
 
@@ -1364,7 +1341,10 @@ function runDartDetectionCycle(forceManual = false) {
         lastCandidateTip = null;
       }
     }
+  } catch (err) {
+    lastAiDiagnostic = 'Erro na inferência IA: ' + err.message;
+    updateCameraStatusText(lastAiDiagnostic, 'busy');
   } finally {
-    detectorRunning = false;
+    yoloRunning = false;
   }
 }
