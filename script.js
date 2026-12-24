@@ -1088,54 +1088,49 @@ function processAiDetections(all) {
     btnBase.disabled = false;
   }
 
+  // Descobre se os cantos são classes (1,2,3,4) ou (0,1,2,3)
   const hasClass4Corner = all.some(d => d.cls === 4);
-  const cornerClasses = hasClass4Corner ? new Array(1, 2, 3, 4) : new Array(0, 1, 2, 3);
+  const c1Id = hasClass4Corner ? 1 : 0; // Topo (20)
+  const c2Id = hasClass4Corner ? 2 : 1; // Direita (6)
+  const c3Id = hasClass4Corner ? 3 : 2; // Base (3)
+  const c4Id = hasClass4Corner ? 4 : 3; // Esquerda (11)
   const dartClass = hasClass4Corner ? 0 : 4;
 
   if (!aiCalibratedLocked && points.length < 4) {
-    const foundCorners = cornerClasses.map(clsId =>
-      all.filter(d => d.cls === clsId).sort((a, b) => b.conf - a.conf).at(0)
-    );
+    const p1 = all.filter(d => d.cls === c1Id).sort((a, b) => b.conf - a.conf).at(0);
+    const p2 = all.filter(d => d.cls === c2Id).sort((a, b) => b.conf - a.conf).at(0);
+    const p3 = all.filter(d => d.cls === c3Id).sort((a, b) => b.conf - a.conf).at(0);
+    const p4 = all.filter(d => d.cls === c4Id).sort((a, b) => b.conf - a.conf).at(0);
 
-    const validCorners = foundCorners.filter(Boolean);
+    const detectedCount = [p1, p2, p3, p4].filter(Boolean).length;
 
-    if ((validCorners.length === 4 || validCorners.length === 3) && cvReady) {
-      let raw4 = [...validCorners];
+    // Só trava quando enxergar os 4 cantos reais ou 3 cantos bem definidos
+    if (detectedCount >= 3 && cvReady) {
+      let final1 = p1 ? { x: p1.x, y: p1.y } : null;
+      let final2 = p2 ? { x: p2.x, y: p2.y } : null;
+      let final3 = p3 ? { x: p3.x, y: p3.y } : null;
+      let final4 = p4 ? { x: p4.x, y: p4.y } : null;
 
-      if (raw4.length === 3) {
-        const pA = raw4.at(0);
-        const pB = raw4.at(1);
-        const pC = raw4.at(2);
-        const dAB = Math.hypot(pA.x - pB.x, pA.y - pB.y);
-        const dBC = Math.hypot(pB.x - pC.x, pB.y - pC.y);
-        const dCA = Math.hypot(pC.x - pA.x, pC.y - pA.y);
-
-        let missingPt;
-        if (dAB >= dBC && dAB >= dCA) {
-          missingPt = { x: pA.x + pB.x - pC.x, y: pA.y + pB.y - pC.y };
-        } else if (dBC >= dAB && dBC >= dCA) {
-          missingPt = { x: pB.x + pC.x - pA.x, y: pB.y + pC.y - pA.y };
-        } else {
-          missingPt = { x: pC.x + pA.x - pB.x, y: pC.y + pA.y - pB.y };
-        }
-        raw4.push(missingPt);
+      // Se faltar exatamente 1 ponto, calcula o oposto usando o eixo central dos outros 3
+      if (!final1 && final2 && final3 && final4) {
+        final1 = { x: final2.x + final4.x - final3.x, y: final2.y + final4.y - final3.y };
+      } else if (!final2 && final1 && final3 && final4) {
+        final2 = { x: final1.x + final3.x - final4.x, y: final1.y + final3.y - final4.y };
+      } else if (!final3 && final1 && final2 && final4) {
+        final3 = { x: final2.x + final4.x - final1.x, y: final2.y + final4.y - final1.y };
+      } else if (!final4 && final1 && final2 && final3) {
+        final4 = { x: final1.x + final3.x - final2.x, y: final1.y + final3.y - final2.y };
       }
 
-      const cx = raw4.reduce((s, p) => s + p.x, 0) / 4;
-      const cy = raw4.reduce((s, p) => s + p.y, 0) / 4;
-
-      const sortedByAngle = raw4.map(p => {
-        let ang = Math.atan2(p.y - cy, p.x - cx) * (180 / Math.PI) + 90;
-        if (ang < 0) ang += 360;
-        return { x: p.x, y: p.y, ang };
-      }).sort((a, b) => a.ang - b.ang);
-
-      points = sortedByAngle.map(p => ({ x: p.x, y: p.y }));
-      computeHomography();
-      aiCalibratedLocked = true;
-      btnBase.disabled = false;
-      lastAiDiagnostic = 'IA: Alvo calibrado e travado!';
-      updateCameraStatusText(lastAiDiagnostic, 'ready');
+      if (final1 && final2 && final3 && final4) {
+        // Ordem fixa exata: 1=Topo(20), 2=Direita(6), 3=Base(3), 4=Esquerda(11)
+        points = new Array(final1, final2, final3, final4);
+        computeHomography();
+        aiCalibratedLocked = true;
+        btnBase.disabled = false;
+        lastAiDiagnostic = 'IA: Alvo calibrado e travado!';
+        updateCameraStatusText(lastAiDiagnostic, 'ready');
+      }
     } else {
       const seen = all.map(d => `c${d.cls}`).join(',');
       lastAiDiagnostic = `IA aguardando alvo (viu: ${seen || 'nada'})`;
@@ -1177,6 +1172,7 @@ function processAiDetections(all) {
     yoloStableCount = 0;
   }
 }
+
 
 function transformPointWithHomography(x, y) {
   if (!perspectiveMatrix) return null;
