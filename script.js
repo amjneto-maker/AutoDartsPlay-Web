@@ -1089,8 +1089,9 @@ function processAiDetections(all) {
   }
 
   const hasClass4Corner = all.some(d => d.cls === 4);
-  const cornerClasses = hasClass4Corner ? [1, 2, 3, 4] :;
+  const cornerClasses = hasClass4Corner ? new Array(1, 2, 3, 4) : new Array(0, 1, 2, 3);
   const dartClass = hasClass4Corner ? 0 : 4;
+
 
   if (!aiCalibratedLocked && points.length < 4) {
     const foundCorners = cornerClasses.map(clsId =>
