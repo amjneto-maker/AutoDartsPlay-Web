@@ -31,9 +31,17 @@ let lastCandidateTip = null;
 let emptyBoardFrames = 0;
 let autoCalibStableFrames = 0;
 let lastCalibCenter = null;
-let lastAiDiagnostic = 'IA Pose Pronta! Aponte para o alvo...';
+let lastAiDiagnostic = 'IA Pronta! Aponte para o alvo...';
 
-const CALIB_STORAGE_KEY = 'darts_calibration_points_v3';
+// Canvas reduzido (320px) exclusivo para auto-calibração rápida (não trava RAM no mobile)
+const calibCanvas = document.createElement('canvas');
+const calibCtx = calibCanvas.getContext('2d', { willReadFrequently: true });
+
+// Canvas reduzido (360px) para warpPerspective sem estourar memória
+const warpSrcCanvas = document.createElement('canvas');
+const warpSrcCtx = warpSrcCanvas.getContext('2d', { willReadFrequently: true });
+
+const CALIB_STORAGE_KEY = 'darts_calibration_points_v4';
 
 function saveCalibrationToStorage() {
   if (points.length === 4) {
@@ -56,7 +64,7 @@ function loadCalibrationFromStorage() {
     if (saved && Array.isArray(saved.points) && saved.points.length === 4) {
       points = saved.points;
       if (btnBase) btnBase.disabled = false;
-      if (cvReady) computeHomography();
+      needsHomographyUpdate = true;
       updateCameraStatus();
     }
   } catch (e) {}
@@ -66,6 +74,10 @@ async function setCameraZoom(val) {
   cameraZoom = parseFloat(val);
   const label = document.getElementById('zoomLabel');
   if (label) label.textContent = cameraZoom.toFixed(1) + 'x';
+
+  // Reinicia contagem de auto-calibração ao mudar zoom
+  autoCalibStableFrames = 0;
+  lastCalibCenter = null;
 
   if (video && video.srcObject) {
     const track = video.srcObject.getVideoTracks()[0];
@@ -142,6 +154,13 @@ function setMobileCanvasView(view) {
 }
 
 window.addEventListener('DOMContentLoaded', () => {
+  // Limpa chaves antigas que causavam calibração errada
+  try {
+    localStorage.removeItem('darts_calibration_points_v1');
+    localStorage.removeItem('darts_calibration_points_v2');
+    localStorage.removeItem('darts_calibration_points_v3');
+  } catch (e) {}
+
   startCamera();
   initGame();
   buildKeypad();
@@ -153,7 +172,7 @@ window.addEventListener('DOMContentLoaded', () => {
 function onOpenCvReady() {
   cvReady = true;
   if (points.length === 4) {
-    computeHomography();
+    needsHomographyUpdate = true;
     if (btnBase) btnBase.disabled = false;
   }
   updateCameraStatus();
@@ -173,7 +192,7 @@ function updateCameraStatus() {
     return;
   }
   if (points.length < 4) {
-    camStatusEl.textContent = 'Buscando bordas do alvo automaticamente...';
+    camStatusEl.textContent = 'Buscando alvo (ou toque nos 4 cantos: 20, 6, 3, 11)...';
     camStatusEl.className = 'status-badge busy';
     return;
   }
@@ -213,7 +232,7 @@ async function startCamera() {
 
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 960 }, height: { ideal: 540 } },
       audio: false
     });
     attachStream(stream);
@@ -280,14 +299,17 @@ function getCanvasCoordinates(e) {
   };
 }
 
+// Suporte total a touch/mouse sem setPointerCapture (evita crash no Chrome Android)
+canvasCam.style.touchAction = 'none';
+
 canvasCam.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
   const pos = getCanvasCoordinates(e);
 
   for (let i = 0; i < points.length; i++) {
     const pt = points[i];
-    if (Math.hypot(pos.x - pt.x, pos.y - pt.y) < 42) {
+    if (Math.hypot(pos.x - pt.x, pos.y - pt.y) < 55) {
       draggingPointIndex = i;
-      try { canvasCam.setPointerCapture(e.pointerId); } catch (err) {}
       return;
     }
   }
@@ -306,27 +328,35 @@ canvasCam.addEventListener('pointerdown', (e) => {
 
 canvasCam.addEventListener('pointermove', (e) => {
   if (draggingPointIndex === -1) return;
+  e.preventDefault();
   const pos = getCanvasCoordinates(e);
   points[draggingPointIndex] = pos;
-  // Marca para recalcular com segurança no loop principal (evita travamento de memória no mobile)
-  needsHomographyUpdate = true;
 });
 
-function finishDraggingPoint(e) {
+function finishDraggingPoint() {
   if (draggingPointIndex !== -1) {
     draggingPointIndex = -1;
-    try { canvasCam.releasePointerCapture(e.pointerId); } catch (err) {}
     needsHomographyUpdate = true;
     saveCalibrationToStorage();
   }
 }
 
-canvasCam.addEventListener('pointerup', finishDraggingPoint);
-canvasCam.addEventListener('pointercancel', finishDraggingPoint);
+window.addEventListener('pointerup', finishDraggingPoint);
+window.addEventListener('pointercancel', finishDraggingPoint);
 
-// Auto-calibração leve por elipse/círculo do alvo
+// Auto-calibração leve em canvas reduzido (320px) para funcionar rápido e com zoom
 function tryAutoCalibrateBoard() {
   if (!cvReady || points.length === 4 || canvasCam.width === 0 || canvasCam.height === 0) return;
+
+  const targetW = 320;
+  const scaleFactor = canvasCam.width / targetW;
+  const targetH = Math.round(canvasCam.height / scaleFactor);
+
+  if (calibCanvas.width !== targetW || calibCanvas.height !== targetH) {
+    calibCanvas.width = targetW;
+    calibCanvas.height = targetH;
+  }
+  calibCtx.drawImage(canvasCam, 0, 0, targetW, targetH);
 
   let src = null;
   let gray = null;
@@ -336,16 +366,16 @@ function tryAutoCalibrateBoard() {
   let hierarchy = null;
 
   try {
-    src = cv.imread(canvasCam);
+    src = cv.imread(calibCanvas);
     gray = new cv.Mat();
     blurred = new cv.Mat();
     edges = new cv.Mat();
 
     cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
-    cv.GaussianBlur(gray, blurred, new cv.Size(7, 7), 1.5);
-    cv.Canny(blurred, edges, 45, 130);
+    cv.GaussianBlur(gray, blurred, new cv.Size(5, 5), 1.2);
+    cv.Canny(blurred, edges, 35, 110);
 
-    let kernel = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(5, 5));
+    let kernel = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(3, 3));
     cv.dilate(edges, edges, kernel);
     kernel.delete();
 
@@ -353,9 +383,10 @@ function tryAutoCalibrateBoard() {
     hierarchy = new cv.Mat();
     cv.findContours(edges, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
 
-    const minDim = Math.min(canvasCam.width, canvasCam.height);
-    const minArea = (minDim * 0.25) * (minDim * 0.25) * Math.PI * 0.4;
-    const maxArea = (minDim * 0.96) * (minDim * 0.96) * Math.PI * 0.85;
+    const minDim = Math.min(targetW, targetH);
+    // Aceita desde alvo distante (22% da tela) até alvo bem próximo com zoom (98% da tela)
+    const minArea = (minDim * 0.22) * (minDim * 0.22) * Math.PI * 0.35;
+    const maxArea = (minDim * 0.99) * (minDim * 0.99) * Math.PI * 0.95;
 
     let bestEllipse = null;
     let bestScore = 0;
@@ -363,13 +394,13 @@ function tryAutoCalibrateBoard() {
     for (let i = 0; i < contours.size(); i++) {
       let cnt = contours.get(i);
       let area = cv.contourArea(cnt);
-      if (area >= minArea && area <= maxArea && cnt.rows >= 25) {
+      if (area >= minArea && area <= maxArea && cnt.rows >= 20) {
         let rect = cv.fitEllipse(cnt);
         let rx = rect.size.width / 2;
         let ry = rect.size.height / 2;
         let aspect = Math.min(rx, ry) / Math.max(rx, ry);
 
-        if (aspect >= 0.55) {
+        if (aspect >= 0.50 && rx > 20 && ry > 20) {
           let ellipseArea = Math.PI * rx * ry;
           let fillRatio = Math.min(area, ellipseArea) / Math.max(area, ellipseArea);
           let score = ellipseArea * aspect * fillRatio;
@@ -384,20 +415,20 @@ function tryAutoCalibrateBoard() {
     }
 
     if (bestEllipse) {
-      const cx = bestEllipse.center.x;
-      const cy = bestEllipse.center.y;
+      const cx = bestEllipse.center.x * scaleFactor;
+      const cy = bestEllipse.center.y * scaleFactor;
 
-      if (lastCalibCenter && Math.hypot(lastCalibCenter.x - cx, lastCalibCenter.y - cy) < 12) {
+      if (lastCalibCenter && Math.hypot(lastCalibCenter.x - cx, lastCalibCenter.y - cy) < 16) {
         autoCalibStableFrames++;
       } else {
         lastCalibCenter = { x: cx, y: cy };
         autoCalibStableFrames = 1;
       }
 
-      if (autoCalibStableFrames >= 4) {
-        const doubleRingScale = 0.82;
-        const a = (bestEllipse.size.width / 2) * doubleRingScale;
-        const b = (bestEllipse.size.height / 2) * doubleRingScale;
+      if (autoCalibStableFrames >= 3) {
+        const doubleRingScale = 0.78;
+        const a = (bestEllipse.size.width / 2) * scaleFactor * doubleRingScale;
+        const b = (bestEllipse.size.height / 2) * scaleFactor * doubleRingScale;
         const theta = (bestEllipse.angle * Math.PI) / 180;
         const cosT = Math.cos(theta);
         const sinT = Math.sin(theta);
@@ -516,26 +547,32 @@ function processLoop() {
       ctxCam.lineTo(points[2].x, points[2].y);
       ctxCam.lineTo(points[3].x, points[3].y);
       ctxCam.closePath();
-      ctxCam.strokeStyle = 'rgba(34, 197, 94, 0.7)';
+      ctxCam.strokeStyle = 'rgba(34, 197, 94, 0.8)';
       ctxCam.lineWidth = 2;
       ctxCam.stroke();
     }
 
     points.forEach((pt, idx) => {
       ctxCam.beginPath();
-      ctxCam.arc(pt.x, pt.y, 14, 0, Math.PI * 2);
-      ctxCam.fillStyle = '#ef4444';
+      ctxCam.arc(pt.x, pt.y, 16, 0, Math.PI * 2);
+      ctxCam.fillStyle = draggingPointIndex === idx ? '#facc15' : '#ef4444';
       ctxCam.fill();
-      ctxCam.lineWidth = 2;
+      ctxCam.lineWidth = 2.5;
       ctxCam.strokeStyle = '#ffffff';
       ctxCam.stroke();
 
       ctxCam.fillStyle = '#ffffff';
-      ctxCam.font = 'bold 12px sans-serif';
+      ctxCam.font = 'bold 13px sans-serif';
       ctxCam.textAlign = 'center';
       ctxCam.textBaseline = 'middle';
       ctxCam.fillText(idx + 1, pt.x, pt.y + 1);
     });
+  }
+
+  // Enquanto arrasta o dedo na bolinha, pausa OpenCV/IA para não travar nem fechar o navegador
+  if (draggingPointIndex !== -1) {
+    requestAnimationFrame(processLoop);
+    return;
   }
 
   if (cvReady && points.length === 4 && (!perspectiveMatrix || needsHomographyUpdate)) {
@@ -544,11 +581,12 @@ function processLoop() {
 
   frameSkip++;
 
-  if (cvReady && points.length < 4 && video.readyState >= 2 && frameSkip % 8 === 0) {
+  if (cvReady && points.length < 4 && video.readyState >= 2 && frameSkip % 10 === 0) {
     tryAutoCalibrateBoard();
   }
 
-  if (cvReady && perspectiveMatrix && video.readyState >= 2 && frameSkip % 4 === 0) {
+  // Atualiza a visualização do Alvo Calibrado a cada 12 frames (leve na RAM mobile)
+  if (cvReady && perspectiveMatrix && video.readyState >= 2 && frameSkip % 12 === 0) {
     let src = null;
     let dst = null;
     try {
@@ -576,8 +614,8 @@ function processLoop() {
 }
 
 function drawOverlayGrid() {
-  ctxWarp.strokeStyle = 'rgba(56, 189, 248, 0.55)';
-  ctxWarp.lineWidth = 1.2;
+  ctxWarp.strokeStyle = 'rgba(56, 189, 248, 0.65)';
+  ctxWarp.lineWidth = 1.4;
   const ratios = [0.037, 0.094, 0.582, 0.629, 0.953, 1.0];
   ratios.forEach(r => {
     ctxWarp.beginPath();
@@ -1250,7 +1288,7 @@ function scheduleNextYoloFrame() {
   setTimeout(async () => {
     await runYoloFrame();
     scheduleNextYoloFrame();
-  }, 220);
+  }, 260);
 }
 
 function updateCameraStatusText(msg, type) {
@@ -1347,9 +1385,6 @@ function parseYoloPoseTips(data, dims, sx, sy, cropSize, confThresh) {
   const isChannelsFirst = dims[1] < dims[2];
   const numChannels = isChannelsFirst ? dims[1] : dims[2];
   const numBoxes = isChannelsFirst ? dims[2] : dims[1];
-
-  // Se o dataset do Roboflow não tiver keypoints anotados (numChannels == 5),
-  // usa a borda inferior da caixa delimitadora (onde a ponta toca o alvo) em vez do centro
   const hasKeypoints = numChannels >= 7;
 
   for (let i = 0; i < numBoxes; i++) {
