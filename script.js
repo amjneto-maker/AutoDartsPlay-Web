@@ -23,15 +23,17 @@ let points = [];
 let perspectiveMatrix = null;
 let cameraZoom = 1.0;
 
-// Variáveis da IA (YOLOv8n-pose 416x416)
+// Variáveis da IA (YOLOv8n-pose 416x416 - único modelo)
 let yoloSession = null;
 let yoloRunning = false;
 let yoloStableCount = 0;
 let lastCandidateTip = null;
 let emptyBoardFrames = 0;
-let lastAiDiagnostic = 'IA Pronta! Marque os 4 pontos da borda...';
+let autoCalibStableFrames = 0;
+let lastCalibCenter = null;
+let lastAiDiagnostic = 'IA Pose Pronta! Aponte para o alvo...';
 
-const CALIB_STORAGE_KEY = 'darts_calibration_points_v1';
+const CALIB_STORAGE_KEY = 'darts_calibration_points_v2';
 
 function saveCalibrationToStorage() {
   if (points.length === 4) {
@@ -81,7 +83,7 @@ async function setCameraZoom(val) {
   }
 }
 
-// Matrizes de visão computacional (fallback OpenCV)
+// Matrizes de visão computacional (usadas apenas para auto-calibração rápida e homografia)
 let latestCleanWarp = null;
 let cleanBoardMat = null;
 let baseGrayMat = null;
@@ -171,7 +173,7 @@ function updateCameraStatus() {
     return;
   }
   if (points.length < 4) {
-    camStatusEl.textContent = `Toque nos 4 pontos da borda: Topo(20), Dir(6), Baixo(3), Esq(11) (${points.length}/4)`;
+    camStatusEl.textContent = 'Buscando bordas do alvo automaticamente...';
     camStatusEl.className = 'status-badge busy';
     return;
   }
@@ -318,6 +320,142 @@ canvasCam.addEventListener('pointerup', (e) => {
   }
 });
 
+// Auto-calibração leve por elipse/círculo do alvo (roda apenas até travar os 4 pontos)
+function tryAutoCalibrateBoard() {
+  if (!cvReady || points.length === 4 || canvasCam.width === 0 || canvasCam.height === 0) return;
+
+  let src = null;
+  let gray = null;
+  let blurred = null;
+  let edges = null;
+  let contours = null;
+  let hierarchy = null;
+
+  try {
+    src = cv.imread(canvasCam);
+    gray = new cv.Mat();
+    blurred = new cv.Mat();
+    edges = new cv.Mat();
+
+    cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
+    cv.GaussianBlur(gray, blurred, new cv.Size(7, 7), 1.5);
+    cv.Canny(blurred, edges, 45, 130);
+
+    let kernel = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(5, 5));
+    cv.dilate(edges, edges, kernel);
+    kernel.delete();
+
+    contours = new cv.MatVector();
+    hierarchy = new cv.Mat();
+    cv.findContours(edges, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+
+    const minDim = Math.min(canvasCam.width, canvasCam.height);
+    const minArea = (minDim * 0.25) * (minDim * 0.25) * Math.PI * 0.4;
+    const maxArea = (minDim * 0.96) * (minDim * 0.96) * Math.PI * 0.85;
+
+    let bestEllipse = null;
+    let bestScore = 0;
+
+    for (let i = 0; i < contours.size(); i++) {
+      let cnt = contours.get(i);
+      let area = cv.contourArea(cnt);
+      if (area >= minArea && area <= maxArea && cnt.rows >= 25) {
+        let rect = cv.fitEllipse(cnt);
+        let rx = rect.size.width / 2;
+        let ry = rect.size.height / 2;
+        let aspect = Math.min(rx, ry) / Math.max(rx, ry);
+
+        if (aspect >= 0.55) {
+          let ellipseArea = Math.PI * rx * ry;
+          let fillRatio = Math.min(area, ellipseArea) / Math.max(area, ellipseArea);
+          let score = ellipseArea * aspect * fillRatio;
+
+          if (score > bestScore) {
+            bestScore = score;
+            bestEllipse = rect;
+          }
+        }
+      }
+      cnt.delete();
+    }
+
+    if (bestEllipse) {
+      const cx = bestEllipse.center.x;
+      const cy = bestEllipse.center.y;
+
+      if (lastCalibCenter && Math.hypot(lastCalibCenter.x - cx, lastCalibCenter.y - cy) < 12) {
+        autoCalibStableFrames++;
+      } else {
+        lastCalibCenter = { x: cx, y: cy };
+        autoCalibStableFrames = 1;
+      }
+
+      if (autoCalibStableFrames >= 4) {
+        // Ajusta o raio para a borda externa do anel duplo (aprox. 82% da borda total preta)
+        const doubleRingScale = 0.82;
+        const a = (bestEllipse.size.width / 2) * doubleRingScale;
+        const b = (bestEllipse.size.height / 2) * doubleRingScale;
+        const theta = (bestEllipse.angle * Math.PI) / 180;
+        const cosT = Math.cos(theta);
+        const sinT = Math.sin(theta);
+
+        // Calcula os 4 pontos cardeais da elipse (Topo, Direita, Baixo, Esquerda)
+        const localDirs = [
+          { lx: 0, ly: -b },
+          { lx: a, ly: 0 },
+          { lx: 0, ly: b },
+          { lx: -a, ly: 0 }
+        ];
+
+        const rawCorners = localDirs.map(d => ({
+          x: cx + d.lx * cosT - d.ly * sinT,
+          y: cy + d.lx * sinT + d.ly * cosT
+        }));
+
+        // Ordena no sentido horário começando pelo ponto mais alto (Topo = 20)
+        const sorted = rawCorners
+          .map(p => ({ ...p, ang: Math.atan2(p.y - cy, p.x - cx) }))
+          .sort((p1, p2) => p1.ang - p2.ang);
+
+        let topIdx = 0;
+        let minTopY = Infinity;
+        sorted.forEach((p, idx) => {
+          if (p.y < minTopY) {
+            minTopY = p.y;
+            topIdx = idx;
+          }
+        });
+
+        points = [
+          { x: sorted[topIdx].x, y: sorted[topIdx].y },
+          { x: sorted[(topIdx + 1) % 4].x, y: sorted[(topIdx + 1) % 4].y },
+          { x: sorted[(topIdx + 2) % 4].x, y: sorted[(topIdx + 2) % 4].y },
+          { x: sorted[(topIdx + 3) % 4].x, y: sorted[(topIdx + 3) % 4].y }
+        ];
+
+        autoCalibStableFrames = 0;
+        lastCalibCenter = null;
+        computeHomography();
+        if (btnBase) btnBase.disabled = false;
+        saveCalibrationToStorage();
+        lastAiDiagnostic = 'Alvo calibrado automaticamente! IA Pose ativa.';
+        updateCameraStatus();
+      }
+    } else {
+      autoCalibStableFrames = 0;
+      lastCalibCenter = null;
+    }
+  } catch (e) {
+  } finally {
+    if (src) src.delete();
+    if (gray) gray.delete();
+    if (blurred) blurred.delete();
+    if (edges) edges.delete();
+    if (contours) contours.delete();
+    if (hierarchy) hierarchy.delete();
+  }
+}
+
 function computeHomography() {
   if (!cvReady || points.length !== 4) return;
   const srcCoords = cv.matFromArray(4, 1, cv.CV_32FC2, [
@@ -362,7 +500,6 @@ function processLoop() {
       ctxCam.drawImage(video, sx, sy, sw, sh, 0, 0, canvasCam.width, canvasCam.height);
     }
 
-    // Desenha contorno conectando os 4 pontos calibrados para fácil visualização
     if (points.length === 4) {
       ctxCam.beginPath();
       ctxCam.moveTo(points[0].x, points[0].y);
@@ -375,7 +512,6 @@ function processLoop() {
       ctxCam.stroke();
     }
 
-    const labels = ['1(20)', '2(6)', '3(3)', '4(11)'];
     points.forEach((pt, idx) => {
       ctxCam.beginPath();
       ctxCam.arc(pt.x, pt.y, 14, 0, Math.PI * 2);
@@ -398,6 +534,12 @@ function processLoop() {
   }
 
   frameSkip++;
+
+  // Se ainda não calibrado, tenta auto-calibrar a cada 8 frames (sem pesar a CPU)
+  if (cvReady && points.length < 4 && video.readyState >= 2 && frameSkip % 8 === 0) {
+    tryAutoCalibrateBoard();
+  }
+
   if (cvReady && perspectiveMatrix && video.readyState >= 2 && frameSkip % 4 === 0) {
     let src = cv.imread(canvasCam);
     let dst = new cv.Mat();
@@ -430,7 +572,6 @@ function drawOverlayGrid() {
     ctxWarp.stroke();
   });
 
-  // Desenha divisórias dos 20 setores para conferir o alinhamento exato
   for (let i = 0; i < 20; i++) {
     const deg = i * 18 - 99;
     const rad = deg * (Math.PI / 180);
@@ -975,6 +1116,8 @@ btnNewGame.addEventListener('click', initGame);
 
 btnReset.addEventListener('click', () => {
   points = [];
+  autoCalibStableFrames = 0;
+  lastCalibCenter = null;
   try { localStorage.removeItem(CALIB_STORAGE_KEY); } catch (e) {}
 
   if (perspectiveMatrix) {
@@ -1080,7 +1223,7 @@ async function initYoloModel() {
 
     lastAiDiagnostic = points.length === 4
       ? 'IA Pose Ativa! Pode lançar os dardos.'
-      : 'IA Carregada! Toque nos 4 pontos da borda.';
+      : 'Buscando bordas do alvo automaticamente...';
     updateCameraStatusText(lastAiDiagnostic, 'ready');
     scheduleNextYoloFrame();
   } catch (err) {
@@ -1129,7 +1272,6 @@ function getBoardCropRect() {
 
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
-  // Margem de 38% para incluir dardos que caírem fora na borda preta
   const span = Math.max(maxX - minX, maxY - minY) * 1.38;
 
   const size = Math.min(Math.max(span, 200), Math.min(canvasCam.width, canvasCam.height));
@@ -1143,8 +1285,6 @@ async function runYoloFrame() {
   if (!yoloSession || yoloRunning || !cameraReady || video.readyState < 2) return;
   if (canvasCam.width === 0 || canvasCam.height === 0) return;
   if (autoDetectToggle && !autoDetectToggle.checked) return;
-
-  // Só roda a inferência depois que os 4 pontos da borda estiverem marcados
   if (points.length < 4 || !perspectiveMatrix || !cvReady) return;
 
   if (isCameraMoving()) {
@@ -1193,8 +1333,6 @@ function parseYoloPoseTips(data, dims, sx, sy, cropSize, confThresh) {
   const isChannelsFirst = dims[1] < dims[2];
   const numChannels = isChannelsFirst ? dims[1] : dims[2];
   const numBoxes = isChannelsFirst ? dims[2] : dims[1];
-
-  // Suporta tanto YOLOv8-pose (numChannels >= 7) quanto fallback se exportado como detection (numChannels === 5)
   const hasKeypoints = numChannels >= 7;
 
   for (let i = 0; i < numBoxes; i++) {
@@ -1238,7 +1376,6 @@ function processPoseDetections(tipCandidates) {
   lastAiDiagnostic = `IA Pose • Dardos: ${tipCandidates.length} ${bestConf ? `(${bestConf}%)` : ''}`;
   updateCameraStatusText(lastAiDiagnostic, 'ready');
 
-  // Retirada dos dardos: exige 5 leituras seguidas sem nenhum dardo para encerrar o turno
   if (tipCandidates.length === 0 && currentTurnDarts.length > 0) {
     emptyBoardFrames++;
     yoloStableCount = 0;
@@ -1252,7 +1389,6 @@ function processPoseDetections(tipCandidates) {
     emptyBoardFrames = 0;
   }
 
-  // Novo dardo detectado
   if (tipCandidates.length > currentTurnDarts.length && currentTurnDarts.length < 3) {
     const unmatched = tipCandidates.filter(cand =>
       !registeredCamTips.some(reg => Math.hypot(reg.x - cand.x, reg.y - cand.y) < 24)
@@ -1261,7 +1397,6 @@ function processPoseDetections(tipCandidates) {
     if (unmatched.length > 0) {
       const topTip = unmatched.sort((a, b) => b.conf - a.conf)[0];
 
-      // Só confirma se a ponta ficar parada no mesmo lugar (<= 10px) em 2 leituras seguidas
       if (lastCandidateTip && Math.hypot(lastCandidateTip.x - topTip.x, lastCandidateTip.y - topTip.y) <= 10) {
         yoloStableCount++;
       } else {
