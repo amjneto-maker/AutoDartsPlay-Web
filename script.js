@@ -1092,10 +1092,9 @@ function processAiDetections(all) {
   const cornerClasses = hasClass4Corner ? new Array(1, 2, 3, 4) : new Array(0, 1, 2, 3);
   const dartClass = hasClass4Corner ? 0 : 4;
 
-
   if (!aiCalibratedLocked && points.length < 4) {
     const foundCorners = cornerClasses.map(clsId =>
-      all.filter(d => d.cls === clsId).sort((a, b) => b.conf - a.conf)[0]
+      all.filter(d => d.cls === clsId).sort((a, b) => b.conf - a.conf).at(0)
     );
 
     const validCorners = foundCorners.filter(Boolean);
@@ -1104,7 +1103,9 @@ function processAiDetections(all) {
       let raw4 = [...validCorners];
 
       if (raw4.length === 3) {
-        const [pA, pB, pC] = raw4;
+        const pA = raw4.at(0);
+        const pB = raw4.at(1);
+        const pC = raw4.at(2);
         const dAB = Math.hypot(pA.x - pB.x, pA.y - pB.y);
         const dBC = Math.hypot(pB.x - pC.x, pB.y - pC.y);
         const dCA = Math.hypot(pC.x - pA.x, pC.y - pA.y);
@@ -1176,7 +1177,6 @@ function processAiDetections(all) {
     yoloStableCount = 0;
   }
 }
-
 
 function transformPointWithHomography(x, y) {
   if (!perspectiveMatrix) return null;
