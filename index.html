@@ -209,27 +209,7 @@
     </div>
   </main>
 
-  <!-- Motor de IA ONNX Runtime Web -->
-  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/ort.min.js"></script>
+  <!-- O motor de detecção e calibração é implementado em JavaScript puro. -->
   <script src="script.js"></script>
-
-  
-  <script>
-    window.Module = {
-      onRuntimeInitialized: function() {
-        if (typeof onOpenCvReady === 'function') onOpenCvReady();
-      }
-    };
-  </script>
-  <script async src="opencv.js"></script>
-  <script src="script.js"></script>
-  <script>
-    const checkCv = setInterval(() => {
-      if (typeof cv !== 'undefined' && cv.Mat) {
-        clearInterval(checkCv);
-        if (!cvReady) onOpenCvReady();
-      }
-    }, 500);
-  </script>
 </body>
 </html>
