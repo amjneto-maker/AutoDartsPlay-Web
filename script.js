@@ -31,7 +31,7 @@ let lastCandidateTip = null;
 let emptyBoardFrames = 0;
 let lastAiDiagnostic = 'IA Pronta! Marque os 4 pontos da borda...';
 
-const CALIB_STORAGE_KEY = 'darts_calibration_points_v7';
+const CALIB_STORAGE_KEY = 'darts_calibration_points_v8';
 
 // =========================================================
 // BOTÃO DESFAZER PONTO DE CALIBRAÇÃO
@@ -175,7 +175,7 @@ function setMobileCanvasView(view) {
 
 window.addEventListener('DOMContentLoaded', () => {
   try {
-    ['v1', 'v2', 'v3', 'v4', 'v5', 'v6'].forEach(v => {
+    ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7'].forEach(v => {
       localStorage.removeItem('darts_calibration_points_' + v);
     });
   } catch (e) {}
@@ -367,37 +367,41 @@ function transformPointWithHomography(x, y) {
   return applyHomography(homographyH, x, y);
 }
 
+// Renderiza o alvo calibrado sem losango cortado, usando 8 triângulos ao redor do octógono completo
 function renderWarpedBoardCanvas2D() {
   if (!homographyH || points.length !== 4 || canvasCam.width === 0) return;
 
-  ctxWarp.clearRect(0, 0, WARP_SIZE, WARP_SIZE);
+  ctxWarp.fillStyle = '#0f172a';
+  ctxWarp.fillRect(0, 0, WARP_SIZE, WARP_SIZE);
 
   const camCenter = applyHomography(invHomographyH, CENTER, CENTER) || {
     x: (points[0].x + points[1].x + points[2].x + points[3].x) / 4,
     y: (points[0].y + points[1].y + points[2].y + points[3].y) / 4
   };
 
-  const ext = 1.35;
-  const srcQuad = points.map(p => ({
-    x: camCenter.x + (p.x - camCenter.x) * ext,
-    y: camCenter.y + (p.y - camCenter.y) * ext
-  }));
+  // Cria 8 pontos ao redor do círculo estendido (1.38x) para exibir a borda preta inteira sem corte em losango
+  const extR = BOARD_RADIUS * 1.38;
+  const dstOct = [];
+  const srcOct = [];
 
-  const dstQuad = [
-    { x: CENTER, y: CENTER - BOARD_RADIUS * ext },
-    { x: CENTER + BOARD_RADIUS * ext, y: CENTER },
-    { x: CENTER, y: CENTER + BOARD_RADIUS * ext },
-    { x: CENTER - BOARD_RADIUS * ext, y: CENTER }
-  ];
+  for (let i = 0; i < 8; i++) {
+    const rad = (i * 45 - 90) * (Math.PI / 180);
+    const dx = CENTER + Math.cos(rad) * extR;
+    const dy = CENTER + Math.sin(rad) * extR;
+    dstOct.push({ x: dx, y: dy });
+
+    const mappedSrc = applyHomography(invHomographyH, dx, dy);
+    srcOct.push(mappedSrc || camCenter);
+  }
 
   const dstCenter = { x: CENTER, y: CENTER };
 
-  for (let i = 0; i < 4; i++) {
-    const next = (i + 1) % 4;
+  for (let i = 0; i < 8; i++) {
+    const next = (i + 1) % 8;
     drawTexturedTriangle(
       ctxWarp, canvasCam,
-      srcQuad[i], srcQuad[next], camCenter,
-      dstQuad[i], dstQuad[next], dstCenter
+      srcOct[i], srcOct[next], camCenter,
+      dstOct[i], dstOct[next], dstCenter
     );
   }
 
@@ -429,7 +433,7 @@ function drawTexturedTriangle(ctx, img, s0, s1, s2, d0, d1, d2) {
 }
 
 // =========================================================
-// TOQUE E ARRASTO NAS BOLINHAS (SEM COLOCAR PONTOS SOZINHO)
+// TOQUE E ARRASTO NAS BOLINHAS
 // =========================================================
 
 let draggingPointIndex = -1;
@@ -955,7 +959,7 @@ function manualHit(baseNum, mult) {
 }
 
 // =========================================================
-// MOTOR DE IA YOLOv8n-pose (SEM MEMÓRIA PARALELA PARA NÃO FECHAR O NAVEGADOR)
+// MOTOR DE IA YOLOv8n-pose (INFERÊNCIA NA VISÃO CALIBRADA / RECORTE DO ALVO)
 // =========================================================
 
 const YOLO_SIZE = 416;
@@ -996,7 +1000,7 @@ function scheduleNextYoloFrame() {
   setTimeout(async () => {
     await runYoloFrame(false);
     scheduleNextYoloFrame();
-  }, 650);
+  }, 600);
 }
 
 function updateCameraStatusText(msg, type) {
@@ -1032,7 +1036,7 @@ function getBoardCropRect() {
 
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
-  const span = Math.max(maxX - minX, maxY - minY) * 1.38;
+  const span = Math.max(maxX - minX, maxY - minY) * 1.45;
 
   const size = Math.min(Math.max(span, 200), Math.min(canvasCam.width, canvasCam.height));
   const sx = Math.max(0, Math.min(canvasCam.width - size, cx - size / 2));
@@ -1059,7 +1063,24 @@ async function runYoloFrame(forceManual = false) {
   try {
     const { sx, sy, size } = getBoardCropRect();
 
-    aiCtx.drawImage(canvasCam, sx, sy, size, size, 0, 0, YOLO_SIZE, YOLO_SIZE);
+    // Desenha diretamente do vídeo (sem os círculos vermelhos 1,2,3,4 desenhados no canvasCam!)
+    const vsw = video.videoWidth / cameraZoom;
+    const vsh = video.videoHeight / cameraZoom;
+    const vsx = (video.videoWidth - vsw) / 2;
+    const vsy = (video.videoHeight - vsh) / 2;
+
+    const scaleX = vsw / canvasCam.width;
+    const scaleY = vsh / canvasCam.height;
+
+    aiCtx.drawImage(
+      video,
+      vsx + sx * scaleX,
+      vsy + sy * scaleY,
+      size * scaleX,
+      size * scaleY,
+      0, 0, YOLO_SIZE, YOLO_SIZE
+    );
+
     const imgData = aiCtx.getImageData(0, 0, YOLO_SIZE, YOLO_SIZE).data;
 
     const area = YOLO_SIZE * YOLO_SIZE;
@@ -1076,12 +1097,12 @@ async function runYoloFrame(forceManual = false) {
 
     const results = await yoloSession.run(feeds);
     const outTensor = results[yoloSession.outputNames[0]];
-    const tipDetections = parseYoloPoseTips(outTensor.data, outTensor.dims, sx, sy, size, 0.25);
+    const parsed = parseYoloPoseTips(outTensor.data, outTensor.dims, sx, sy, size, 0.14);
 
     if (outTensor.dispose) outTensor.dispose();
     if (inputTensor.dispose) inputTensor.dispose();
 
-    processPoseDetections(tipDetections, forceManual);
+    processPoseDetections(parsed.tips, parsed.maxRawConf, forceManual);
   } catch (e) {
     console.error('Erro IA Pose:', e);
   } finally {
@@ -1092,21 +1113,34 @@ async function runYoloFrame(forceManual = false) {
 function parseYoloPoseTips(data, dims, sx, sy, cropSize, confThresh) {
   const scale = cropSize / YOLO_SIZE;
   const tips = [];
+  let maxRawConf = 0;
 
   const isChannelsFirst = dims[1] < dims[2];
   const numChannels = isChannelsFirst ? dims[1] : dims[2];
   const numBoxes = isChannelsFirst ? dims[2] : dims[1];
-  const hasKeypoints = numChannels >= 7;
+
+  // Suporta saída Pose [1, 8, N] e Object Detection [1, 5+C, N]
+  const isPoseFormat = numChannels === 7 || numChannels === 8;
 
   for (let i = 0; i < numBoxes; i++) {
-    const conf = isChannelsFirst
-      ? data[4 * numBoxes + i]
-      : data[i * numChannels + 4];
+    let conf = 0;
+    if (isPoseFormat) {
+      conf = isChannelsFirst ? data[4 * numBoxes + i] : data[i * numChannels + 4];
+    } else {
+      const numClasses = numChannels - 4;
+      for (let c = 0; c < numClasses; c++) {
+        const cScore = isChannelsFirst
+          ? data[(4 + c) * numBoxes + i]
+          : data[i * numChannels + (4 + c)];
+        if (cScore > conf) conf = cScore;
+      }
+    }
 
+    if (conf > maxRawConf) maxRawConf = conf;
     if (conf < confThresh) continue;
 
     let rawX, rawY;
-    if (hasKeypoints) {
+    if (isPoseFormat) {
       rawX = isChannelsFirst ? data[5 * numBoxes + i] : data[i * numChannels + 5];
       rawY = isChannelsFirst ? data[6 * numBoxes + i] : data[i * numChannels + 6];
     } else {
@@ -1135,12 +1169,12 @@ function parseYoloPoseTips(data, dims, sx, sy, cropSize, confThresh) {
     }
   }
 
-  return tips;
+  return { tips, maxRawConf };
 }
 
-function processPoseDetections(tipCandidates, forceManual = false) {
-  const bestConf = tipCandidates.length > 0 ? Math.round(Math.max(...tipCandidates.map(d => d.conf)) * 100) : 0;
-  lastAiDiagnostic = `IA Pose • Dardos: ${tipCandidates.length} ${bestConf ? `(${bestConf}%)` : ''}`;
+function processPoseDetections(tipCandidates, maxRawConf = 0, forceManual = false) {
+  const peakPct = Math.round(maxRawConf * 100);
+  lastAiDiagnostic = `IA Pose • Dardos: ${tipCandidates.length} (pico: ${peakPct}%)`;
   updateCameraStatusText(lastAiDiagnostic, 'ready');
 
   if (!forceManual && tipCandidates.length === 0 && currentTurnDarts.length > 0) {
@@ -1166,7 +1200,7 @@ function processPoseDetections(tipCandidates, forceManual = false) {
 
       if (forceManual) {
         yoloStableCount = 2;
-      } else if (lastCandidateTip && Math.hypot(lastCandidateTip.x - topTip.x, lastCandidateTip.y - topTip.y) <= 12) {
+      } else if (lastCandidateTip && Math.hypot(lastCandidateTip.x - topTip.x, lastCandidateTip.y - topTip.y) <= 14) {
         yoloStableCount++;
       } else {
         lastCandidateTip = { x: topTip.x, y: topTip.y };
