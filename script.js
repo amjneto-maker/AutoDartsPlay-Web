@@ -992,7 +992,12 @@ async function runYoloFrame() {
 
   yoloRunning = true;
   try {
-    aiCtx.drawImage(canvasCam, 0, 0, 640, 640);
+    // Recorta um quadrado central (1:1) da câmera para não achatar o alvo na IA
+    const size = Math.min(canvasCam.width, canvasCam.height);
+    const sx = (canvasCam.width - size) / 2;
+    const sy = (canvasCam.height - size) / 2;
+
+    aiCtx.drawImage(canvasCam, sx, sy, size, size, 0, 0, 640, 640);
     const imgData = aiCtx.getImageData(0, 0, 640, 640).data;
 
     const float32Data = new Float32Array(3 * 640 * 640);
@@ -1010,7 +1015,7 @@ async function runYoloFrame() {
 
     const results = await yoloSession.run(feeds);
     const outTensor = results[yoloSession.outputNames[0]];
-    const detections = parseYoloOutputAuto(outTensor.data, outTensor.dims, 0.20);
+    const detections = parseYoloOutputSquare(outTensor.data, outTensor.dims, sx, sy, size, 0.15);
 
     processAiDetections(detections);
   } catch (e) {
@@ -1020,9 +1025,8 @@ async function runYoloFrame() {
   }
 }
 
-function parseYoloOutputAuto(data, dims, confThresh) {
-  const scaleX = canvasCam.width / 640;
-  const scaleY = canvasCam.height / 640;
+function parseYoloOutputSquare(data, dims, sx, sy, cropSize, confThresh) {
+  const scale = cropSize / 640;
   const bestByClass = { 0: null, 1: null, 2: null, 3: null };
   const dartTips = [];
 
@@ -1055,8 +1059,8 @@ function parseYoloOutputAuto(data, dims, confThresh) {
       rawY *= 640;
     }
 
-    const cx = rawX * scaleX;
-    const cy = rawY * scaleY;
+    const cx = sx + rawX * scale;
+    const cy = sy + rawY * scale;
 
     if (bestCls >= 0 && bestCls <= 3) {
       if (!bestByClass[bestCls] || maxConf > bestByClass[bestCls].conf) {
@@ -1074,30 +1078,39 @@ function parseYoloOutputAuto(data, dims, confThresh) {
 }
 
 function processAiDetections(det) {
-  const foundCalCount = [0, 1, 2, 3].filter(k => det.cal[k] !== null).length;
+  // Mapeia na ordem do app: [0: Topo, 1: Direita, 2: Base, 3: Esquerda]
+  let c = [det.cal[0], det.cal[3], det.cal[1], det.cal[2]];
+  let foundCount = c.filter(p => p !== null).length;
 
-  // 1. Calibra o alvo automaticamente se achar os 4 pontos
+  // Se achou 3 pontos, completa o 4º ponto automaticamente por simetria
+  if (foundCount === 3) {
+    if (!c[0]) c[0] = { x: c[1].x + c[3].x - c[2].x, y: c[1].y + c[3].y - c[2].y };
+    if (!c[1]) c[1] = { x: c[0].x + c[2].x - c[3].x, y: c[0].y + c[2].y - c[3].y };
+    if (!c[2]) c[2] = { x: c[1].x + c[3].x - c[0].x, y: c[1].y + c[3].y - c[0].y };
+    if (!c[3]) c[3] = { x: c[0].x + c[2].x - c[1].x, y: c[0].y + c[2].y - c[1].y };
+    foundCount = 4;
+  }
+
   if (!aiCalibratedLocked) {
-    if (foundCalCount === 4 && cvReady) {
+    if (foundCount === 4 && cvReady) {
       points = [
-        { x: det.cal[0].x, y: det.cal[0].y },
-        { x: det.cal[3].x, y: det.cal[3].y },
-        { x: det.cal[1].x, y: det.cal[1].y },
-        { x: det.cal[2].x, y: det.cal[2].y }
+        { x: c[0].x, y: c[0].y },
+        { x: c[1].x, y: c[1].y },
+        { x: c[2].x, y: c[2].y },
+        { x: c[3].x, y: c[3].y }
       ];
       computeHomography();
       aiCalibratedLocked = true;
       btnBase.disabled = false;
       updateCameraStatusText('IA: Alvo calibrado! Pode lançar.', 'ready');
     } else {
-      updateCameraStatusText(`IA buscando alvo (${foundCalCount}/4 pontos vistos)...`, 'busy');
+      updateCameraStatusText(`IA buscando alvo (${foundCount}/4 pontos vistos)...`, 'busy');
       return;
     }
   }
 
   if (!perspectiveMatrix || !cvReady) return;
 
-  // 2. Retirada dos dardos
   if (det.tips.length === 0 && currentTurnDarts.length > 0) {
     yoloStableCount++;
     if (yoloStableCount >= 2) {
@@ -1107,7 +1120,6 @@ function processAiDetections(det) {
     return;
   }
 
-  // 3. Novo dardo detectado
   if (det.tips.length > currentTurnDarts.length && currentTurnDarts.length < 3) {
     yoloStableCount++;
     if (yoloStableCount >= 2) {
@@ -1126,6 +1138,7 @@ function processAiDetections(det) {
     yoloStableCount = 0;
   }
 }
+
 
 function transformPointWithHomography(x, y) {
   if (!perspectiveMatrix) return null;
