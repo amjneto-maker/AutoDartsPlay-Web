@@ -256,9 +256,13 @@ function processLoop() {
     }
   }
 
-  ctxCam.clearRect(0, 0, canvasCam.width, canvasCam.height);
+    ctxCam.clearRect(0, 0, canvasCam.width, canvasCam.height);
   if (video.readyState >= 2) {
-    ctxCam.drawImage(video, 0, 0, canvasCam.width, canvasCam.height);
+    const sw = video.videoWidth / cameraZoom;
+    const sh = video.videoHeight / cameraZoom;
+    const sx = (video.videoWidth - sw) / 2;
+    const sy = (video.videoHeight - sh) / 2;
+    ctxCam.drawImage(video, sx, sy, sw, sh, 0, 0, canvasCam.width, canvasCam.height);
   }
 
   points.forEach((pt, idx) => {
