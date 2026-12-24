@@ -32,6 +32,9 @@ let stableCycleCount = 0;
 let emptyCycleCount = 0;
 let lastAiDiagnostic = 'Carregando modelo best.onnx...';
 
+// Trava de segurança: só libera a leitura de dardos após você clicar em "Salvar Fundo Limpo"
+let readyToDetectDarts = false;
+
 // Canvas reduzido (180px) para auto-calibração
 const calibCanvas = document.createElement('canvas');
 const calibCtx = calibCanvas.getContext('2d', { willReadFrequently: true });
@@ -49,7 +52,7 @@ currBoardCanvas.width = 500;
 currBoardCanvas.height = 500;
 const currBoardCtx = currBoardCanvas.getContext('2d', { willReadFrequently: true });
 
-const CALIB_STORAGE_KEY = 'darts_calibration_points_v18';
+const CALIB_STORAGE_KEY = 'darts_calibration_points_v19';
 
 // =========================================================
 // BOTÃO DESFAZER PONTO DE CALIBRAÇÃO
@@ -75,6 +78,7 @@ function ensureUndoPointButton() {
     invHomographyH = null;
     perspectiveMatrix = null;
     emptyBoardPixels = null;
+    readyToDetectDarts = false;
     detectedTips = [];
     lastCandidateTip = null;
     stableCycleCount = 0;
@@ -193,7 +197,7 @@ function setMobileCanvasView(view) {
 
 window.addEventListener('DOMContentLoaded', () => {
   try {
-    ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8', 'v9', 'v10', 'v11', 'v12', 'v13', 'v14', 'v15', 'v16', 'v17'].forEach(v => {
+    ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8', 'v9', 'v10', 'v11', 'v12', 'v13', 'v14', 'v15', 'v16', 'v17', 'v18'].forEach(v => {
       localStorage.removeItem('darts_calibration_points_' + v);
     });
   } catch (e) {}
@@ -214,7 +218,8 @@ function onOpenCvReady() {
 function getSensitivityConfig() {
   const val = sensitivitySlider ? parseInt(sensitivitySlider.value, 10) : 55;
   const norm = Math.max(0, Math.min(1, (val - 10) / 90));
-  const aiConfThresh = 0.35 - norm * 0.32;
+  // Limiar seguro: entre 0.65 (menos sensível) e 0.32 (mais sensível) para não disparar falso positivo!
+  const aiConfThresh = 0.65 - norm * 0.33;
   const diffThresh = Math.round(64 - norm * 32);
   return { val, aiConfThresh, diffThresh };
 }
@@ -234,6 +239,11 @@ function updateCameraStatus() {
   if (points.length < 4) {
     const names = ['1: Topo (20)', '2: Direita (6)', '3: Baixo (3)', '4: Esquerda (11)'];
     camStatusEl.textContent = `Toque em ${names[points.length]} (${points.length}/4)`;
+    camStatusEl.className = 'status-badge busy';
+    return;
+  }
+  if (!readyToDetectDarts) {
+    camStatusEl.textContent = 'Ajuste os 4 pontos e clique em "Salvar Fundo Limpo"';
     camStatusEl.className = 'status-badge busy';
     return;
   }
@@ -543,7 +553,6 @@ function tryAutoCalibrateDoubleRing() {
 
   const img = calibCtx.getImageData(0, 0, w, h).data;
 
-  // Analisa apenas a região visível na tela (sem pegar partes cortadas nas laterais)
   const startX = Math.max(4, Math.floor((vis.minX + visW * 0.05) / scale));
   const endX = Math.min(w - 4, Math.ceil((vis.maxX - visW * 0.05) / scale));
   const startY = Math.max(4, Math.floor((vis.minY + visH * 0.05) / scale));
@@ -563,7 +572,6 @@ function tryAutoCalibrateDoubleRing() {
     }
   }
 
-  // Margem interna segura (18px) para que os 4 pontos NUNCA abram fora ou cortados nas bordas
   const pad = 18;
   const safeMinX = vis.minX + pad;
   const safeMaxX = vis.maxX - pad;
@@ -586,7 +594,6 @@ function tryAutoCalibrateDoubleRing() {
       { x: Math.max(safeMinX, Math.min(safeMaxX, cx - rx)), y: Math.max(safeMinY, Math.min(safeMaxY, cy)) }
     ];
   } else {
-    // Fallback limpo: abre centralizado bem dentro da tela visível para você arrastar fácil
     const cx = (vis.minX + vis.maxX) / 2;
     const cy = (vis.minY + vis.maxY) / 2;
     const r = Math.min(visW, visH) * 0.36;
@@ -608,7 +615,7 @@ function tryAutoCalibrateDoubleRing() {
 }
 
 // =========================================================
-// TOQUE E ARRASTO NAS BOLINHAS (LIVRE EM TODAS AS 4 BORDAS)
+// TOQUE E ARRASTO NAS BOLINHAS
 // =========================================================
 
 let draggingPointIndex = -1;
@@ -672,7 +679,6 @@ canvasCam.addEventListener('pointerdown', (e) => {
   }
 });
 
-// Arrasto vinculado a window para que o Ponto 3 desça até a borda inferior mesmo se o mouse sair um pouco do quadro
 window.addEventListener('pointermove', (e) => {
   if (draggingPointIndex === -1) return;
   const pos = getCanvasCoordinates(e);
@@ -825,6 +831,8 @@ btnBase.addEventListener('click', () => {
   computeHomographyPureJS();
   captureEmptyBoardReference();
 
+  // Libera o início da leitura de dardos SOMENTE após salvar a calibração/fundo limpo
+  readyToDetectDarts = true;
   detectedTips = [];
   registeredCamTips = [];
   lastCandidateTip = null;
@@ -841,6 +849,7 @@ btnBase.addEventListener('click', () => {
 
 btnDetect.addEventListener('click', () => {
   if (points.length !== 4) return;
+  readyToDetectDarts = true;
   runYoloFrame(true);
 });
 
@@ -1107,6 +1116,7 @@ btnReset.addEventListener('click', () => {
   invHomographyH = null;
   perspectiveMatrix = null;
   emptyBoardPixels = null;
+  readyToDetectDarts = false;
   try { localStorage.removeItem(CALIB_STORAGE_KEY); } catch (e) {}
 
   detectedTips = [];
@@ -1315,6 +1325,12 @@ async function runYoloFrame(forceManual = false) {
   if (!forceManual && autoDetectToggle && !autoDetectToggle.checked) return;
   if (points.length < 4 || !homographyH || draggingPointIndex !== -1) return;
 
+  // Bloqueia detecção enquanto o usuário ainda não clicou em "Salvar Fundo Limpo"
+  if (!forceManual && !readyToDetectDarts) {
+    updateCameraStatusText('Ajuste os 4 pontos e clique em "Salvar Fundo Limpo"', 'busy');
+    return;
+  }
+
   if (!forceManual && isCameraMoving()) {
     stableCycleCount = 0;
     updateCameraStatusText('Movimento na frente da câmera...', 'busy');
@@ -1388,10 +1404,10 @@ async function runYoloFrame(forceManual = false) {
 
       if (brandNewTip) {
         if (forceManual) {
-          stableCycleCount = 2;
+          stableCycleCount = 3;
         } else if (
           lastCandidateTip &&
-          Math.hypot(lastCandidateTip.x - brandNewTip.x, lastCandidateTip.y - brandNewTip.y) <= 15
+          Math.hypot(lastCandidateTip.x - brandNewTip.x, lastCandidateTip.y - brandNewTip.y) <= 12
         ) {
           stableCycleCount++;
         } else {
@@ -1399,7 +1415,8 @@ async function runYoloFrame(forceManual = false) {
           stableCycleCount = 1;
         }
 
-        if (stableCycleCount >= 2) {
+        // Exige 3 leituras consecutivas paradas (~780ms) para evitar qualquer disparo falso
+        if (stableCycleCount >= 3) {
           stableCycleCount = 0;
           lastCandidateTip = null;
 
