@@ -971,7 +971,6 @@ async function initYoloModel() {
       executionProviders: ['wasm']
     });
     updateCameraStatusText('IA Pronta! Buscando alvo...', 'ready');
-    // Encadeado: só roda o próximo quadro depois de terminar o atual (não trava a câmera)
     scheduleNextYoloFrame();
   } catch (err) {
     console.error('Erro ao carregar best.onnx:', err);
@@ -983,7 +982,7 @@ function scheduleNextYoloFrame() {
   setTimeout(async () => {
     await runYoloFrame();
     scheduleNextYoloFrame();
-  }, 1800); // 1.8s entre inferências: câmera 100% lisa sem engasgos
+  }, 1500);
 }
 
 function updateCameraStatusText(msg, type) {
@@ -998,7 +997,6 @@ async function runYoloFrame() {
 
   yoloRunning = true;
   try {
-    // Recorta um quadrado central (1:1) da câmera para não achatar o alvo na IA
     const size = Math.min(canvasCam.width, canvasCam.height);
     const sx = (canvasCam.width - size) / 2;
     const sy = (canvasCam.height - size) / 2;
@@ -1017,28 +1015,28 @@ async function runYoloFrame() {
 
     const inputTensor = new ort.Tensor('float32', float32Data, [1, 3, 640, 640]);
     const feeds = {};
-    feeds[yoloSession.inputNames[0]] = inputTensor;
+    feeds[yoloSession.inputNames.at(0)] = inputTensor;
 
     const results = await yoloSession.run(feeds);
-    const outTensor = results[yoloSession.outputNames[0]];
-    const detections = parseYoloOutputSquare(outTensor.data, outTensor.dims, sx, sy, size, 0.15);
+    const outTensor = results[yoloSession.outputNames.at(0)];
+    const allDetections = parseYoloAllDetections(outTensor.data, outTensor.dims, sx, sy, size, 0.18);
 
-    processAiDetections(detections);
+    processAiDetections(allDetections);
   } catch (e) {
     console.error('Erro na inferência IA:', e);
+    updateCameraStatusText('Erro leitura IA: ' + e.message, 'busy');
   } finally {
     yoloRunning = false;
   }
 }
 
-function parseYoloOutputSquare(data, dims, sx, sy, cropSize, confThresh) {
+function parseYoloAllDetections(data, dims, sx, sy, cropSize, confThresh) {
   const scale = cropSize / 640;
-  const bestByClass = { 0: null, 1: null, 2: null, 3: null };
-  const dartTips = [];
+  const all = new Array();
 
-  const isChannelsFirst = dims[1] < dims[2];
-  const numChannels = isChannelsFirst ? dims[1] : dims[2];
-  const numBoxes = isChannelsFirst ? dims[2] : dims[1];
+  const isChannelsFirst = dims.at(1) < dims.at(2);
+  const numChannels = isChannelsFirst ? dims.at(1) : dims.at(2);
+  const numBoxes = isChannelsFirst ? dims.at(2) : dims.at(1);
   const numClasses = numChannels - 4;
 
   for (let i = 0; i < numBoxes; i++) {
@@ -1068,37 +1066,24 @@ function parseYoloOutputSquare(data, dims, sx, sy, cropSize, confThresh) {
     const cx = sx + rawX * scale;
     const cy = sy + rawY * scale;
 
-    if (bestCls >= 0 && bestCls <= 3) {
-      if (!bestByClass[bestCls] || maxConf > bestByClass[bestCls].conf) {
-        bestByClass[bestCls] = { x: cx, y: cy, conf: maxConf };
-      }
-    } else if (bestCls === 4) {
-      const isDup = dartTips.some(d => Math.hypot(d.x - cx, d.y - cy) < 18);
-      if (!isDup) {
-        dartTips.push({ x: cx, y: cy, conf: maxConf });
-      }
+    const dup = all.find(d => d.cls === bestCls && Math.hypot(d.x - cx, d.y - cy) < 20);
+    if (!dup) {
+      all.push({ cls: bestCls, x: cx, y: cy, conf: maxConf });
+    } else if (maxConf > dup.conf) {
+      dup.x = cx;
+      dup.y = cy;
+      dup.conf = maxConf;
     }
   }
 
-  return { cal: bestByClass, tips: dartTips };
+  return all;
 }
 
-function processAiDetections(det) {
-  // Mapeia na ordem do app: [0: Topo, 1: Direita, 2: Base, 3: Esquerda]
-  let c = [det.cal[0], det.cal[3], det.cal[1], det.cal[2]];
-  let foundCount = c.filter(p => p !== null).length;
+function processAiDetections(all) {
+  const calCandidates = all.filter(d => d.cls <= 3).sort((a, b) => b.conf - a.conf).slice(0, 4);
+  const dartCandidates = all.filter(d => d.cls === 4);
 
-  // Se achou 3 pontos, completa o 4º ponto automaticamente por simetria
-  if (foundCount === 3) {
-    if (!c[0]) c[0] = { x: c[1].x + c[3].x - c[2].x, y: c[1].y + c[3].y - c[2].y };
-    if (!c[1]) c[1] = { x: c[0].x + c[2].x - c[3].x, y: c[0].y + c[2].y - c[3].y };
-    if (!c[2]) c[2] = { x: c[1].x + c[3].x - c[0].x, y: c[1].y + c[3].y - c[0].y };
-    if (!c[3]) c[3] = { x: c[0].x + c[2].x - c[1].x, y: c[0].y + c[2].y - c[1].y };
-    foundCount = 4;
-  }
-
-    if (!aiCalibratedLocked) {
-    // Desenha os pontos parciais que a IA já encontrou (para você visualizar)
+  if (!aiCalibratedLocked) {
     if (calCandidates.length > 0 && calCandidates.length < 4) {
       points = calCandidates.map(p => ({ x: p.x, y: p.y }));
     }
@@ -1119,15 +1104,14 @@ function processAiDetections(det) {
       btnBase.disabled = false;
       updateCameraStatusText('IA: Alvo calibrado! Pode lançar.', 'ready');
     } else {
-      updateCameraStatusText(`IA: ${calCandidates.length}/4 pts (Deixe o alvo inteiro visível)`, 'busy');
+      updateCameraStatusText(`IA: ${calCandidates.length}/4 pts | Dardos: ${dartCandidates.length}`, 'busy');
       return;
     }
   }
 
-
   if (!perspectiveMatrix || !cvReady) return;
 
-  if (det.tips.length === 0 && currentTurnDarts.length > 0) {
+  if (dartCandidates.length === 0 && currentTurnDarts.length > 0) {
     yoloStableCount++;
     if (yoloStableCount >= 2) {
       yoloStableCount = 0;
@@ -1136,11 +1120,11 @@ function processAiDetections(det) {
     return;
   }
 
-  if (det.tips.length > currentTurnDarts.length && currentTurnDarts.length < 3) {
+  if (dartCandidates.length > currentTurnDarts.length && currentTurnDarts.length < 3) {
     yoloStableCount++;
     if (yoloStableCount >= 2) {
       yoloStableCount = 0;
-      const newTipCam = det.tips[det.tips.length - 1];
+      const newTipCam = dartCandidates.at(dartCandidates.length - 1);
       const warpedPt = transformPointWithHomography(newTipCam.x, newTipCam.y);
 
       if (warpedPt) {
@@ -1155,13 +1139,12 @@ function processAiDetections(det) {
   }
 }
 
-
 function transformPointWithHomography(x, y) {
   if (!perspectiveMatrix) return null;
   let srcPt = cv.matFromArray(1, 1, cv.CV_32FC2, [x, y]);
   let dstPt = new cv.Mat();
   cv.perspectiveTransform(srcPt, dstPt, perspectiveMatrix);
-  const res = { x: dstPt.data32F[0], y: dstPt.data32F[1] };
+  const res = { x: dstPt.data32F.at(0), y: dstPt.data32F.at(1) };
   srcPt.delete();
   dstPt.delete();
   return res;
