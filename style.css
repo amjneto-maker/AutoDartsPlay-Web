@@ -112,7 +112,7 @@ canvas {
   height: 100%;
   object-fit: cover;
   display: block;
-  touch-action: manipulation;
+  touch-action: none;
 }
 
 .controls {
