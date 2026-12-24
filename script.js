@@ -32,12 +32,11 @@ let lastCandidateTip = null;
 let emptyBoardFrames = 0;
 let lastAiDiagnostic = 'IA Pronta! Aguardando calibração...';
 
-// Canvas reduzido (180px) para auto-calibração real (círculo vermelho/verde do aro duplo)
+// Canvas reduzido (180px) para auto-calibração real pelo aro duplo vermelho/verde
 const calibCanvas = document.createElement('canvas');
 const calibCtx = calibCanvas.getContext('2d', { willReadFrequently: true });
-let autoCalibTimer = 0;
 
-// Canvas de referência do fundo limpo (para detecção híbrida instantânea)
+// Canvas de referência do fundo limpo
 const cleanRefCanvas = document.createElement('canvas');
 cleanRefCanvas.width = 500;
 cleanRefCanvas.height = 500;
@@ -49,7 +48,7 @@ currRefCanvas.width = 500;
 currRefCanvas.height = 500;
 const currRefCtx = currRefCanvas.getContext('2d', { willReadFrequently: true });
 
-const CALIB_STORAGE_KEY = 'darts_calibration_points_v10';
+const CALIB_STORAGE_KEY = 'darts_calibration_points_v11';
 
 // =========================================================
 // BOTÃO DESFAZER PONTO DE CALIBRAÇÃO
@@ -128,9 +127,6 @@ async function setCameraZoom(val) {
   const label = document.getElementById('zoomLabel');
   if (label) label.textContent = cameraZoom.toFixed(1) + 'x';
 
-  // Permite que a auto-calibração busque novamente após alterar o zoom
-  autoCalibTimer = 0;
-
   if (video && video.srcObject) {
     const track = video.srcObject.getVideoTracks()[0];
     if (track && track.getCapabilities) {
@@ -197,7 +193,7 @@ function setMobileCanvasView(view) {
 
 window.addEventListener('DOMContentLoaded', () => {
   try {
-    ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8', 'v9'].forEach(v => {
+    ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8', 'v9', 'v10'].forEach(v => {
       localStorage.removeItem('darts_calibration_points_' + v);
     });
   } catch (e) {}
@@ -215,14 +211,11 @@ function onOpenCvReady() {
   cvReady = true;
 }
 
-// Converte a barra de Sensibilidade (10..100) em limiar de confiança e diferença
 function getSensitivityConfig() {
   const val = sensitivitySlider ? parseInt(sensitivitySlider.value, 10) : 55;
-  // Quanto maior o slider (direita), mais sensível (menor confiança mínima exigida)
-  // val = 10 -> conf = 0.45 | val = 55 -> conf = 0.22 | val = 100 -> conf = 0.08
   const norm = Math.max(0, Math.min(1, (val - 10) / 90));
-  const aiConfThresh = 0.45 - norm * 0.37;
-  const pixelDiffThresh = Math.round(70 - norm * 42);
+  const aiConfThresh = 0.42 - norm * 0.34;
+  const pixelDiffThresh = Math.round(72 - norm * 40);
   return { val, aiConfThresh, pixelDiffThresh };
 }
 
@@ -513,7 +506,6 @@ function tryAutoCalibrateDoubleRing() {
 
   const img = calibCtx.getImageData(0, 0, w, h).data;
 
-  // 1. Acha o centro aproximado do alvo pela nuvem de pixels vermelhos e verdes dos anéis
   let sumX = 0, sumY = 0, ringCount = 0;
   for (let y = 8; y < h - 8; y += 2) {
     for (let x = 8; x < w - 8; x += 2) {
@@ -531,7 +523,6 @@ function tryAutoCalibrateDoubleRing() {
   const cx = sumX / ringCount;
   const cy = sumY / ringCount;
 
-  // 2. Varre raios ao redor de (cx, cy) para achar o anel duplo externo (raio maior com alta densidade vermelho/verde)
   const minR = Math.min(w, h) * 0.22;
   const maxR = Math.min(w, h) * 0.48;
   let bestOuterR = 0;
@@ -554,7 +545,6 @@ function tryAutoCalibrateDoubleRing() {
     }
 
     const ratio = total > 0 ? hits / total : 0;
-    // Prioriza o anel mais externo (r maior) que tenha pelo menos 32% de acerto nas cores vermelho/verde
     if (ratio >= 0.32 && total >= 45) {
       const score = ratio * r;
       if (score > bestScore) {
@@ -650,7 +640,6 @@ canvasCam.addEventListener('pointermove', (e) => {
   if (draggingPointIndex === -1) return;
   e.preventDefault();
   const pos = getCanvasCoordinates(e);
-  // Desloca 28px acima do dedo para você enxergar a mira exata sem o dedo tampar
   points[draggingPointIndex] = {
     x: pos.x,
     y: Math.max(0, pos.y - 24)
@@ -688,7 +677,6 @@ function drawCalibrationPointsWithCrosshair() {
     const isDragging = draggingPointIndex === idx;
     const r = isDragging ? 22 : 15;
 
-    // Anel externo transparente com mira cruzada no centro exato para precisão milimétrica
     ctxCam.beginPath();
     ctxCam.arc(pt.x, pt.y, r, 0, Math.PI * 2);
     ctxCam.fillStyle = isDragging ? 'rgba(250, 204, 21, 0.45)' : 'rgba(239, 68, 68, 0.65)';
@@ -697,7 +685,6 @@ function drawCalibrationPointsWithCrosshair() {
     ctxCam.strokeStyle = '#ffffff';
     ctxCam.stroke();
 
-    // Mira (+) no centro exato do pixel
     ctxCam.beginPath();
     ctxCam.moveTo(pt.x - 7, pt.y);
     ctxCam.lineTo(pt.x + 7, pt.y);
@@ -744,7 +731,6 @@ function processLoop() {
 
   frameSkip++;
 
-  // Tenta auto-calibrar continuamente (a cada 25 frames) enquanto houver 0 pontos e Detecção Automática estiver ligada
   if (points.length === 0 && video.readyState >= 2 && draggingPointIndex === -1 && frameSkip % 25 === 0) {
     tryAutoCalibrateDoubleRing();
   }
@@ -1145,7 +1131,7 @@ function manualHit(baseNum, mult) {
 }
 
 // =========================================================
-// MOTOR DE IA YOLOv8n-pose + DETECÇÃO HÍBRIDA POR FUNDO LIMPO
+// MOTOR DE IA YOLOv8n-pose + DETECÇÃO PRECISA DA PONTA NO ALVO
 // =========================================================
 
 const YOLO_SIZE = 416;
@@ -1209,61 +1195,106 @@ function isCameraMoving() {
   }
   prevMotionFrame.set(frame);
 
-  // Tolerância maior (24) para não travar com leve tremor do tripé ou vento
   return (diffSum / (frame.length / 16)) > 24;
 }
 
-// Detecção de reforço comparando o quadro atual com o "Fundo Limpo" salvo (usa a barra de Sensibilidade)
+// Encontra a ponta exata do dardo novo restrita à área válida do alvo (ignora VIPER/RAZORBACK e sombras difusas)
 function detectTipByCleanDiff() {
   if (!cleanRefData) return null;
   const { pixelDiffThresh } = getSensitivityConfig();
   const currData = currRefCtx.getImageData(0, 0, WARP_SIZE, WARP_SIZE).data;
 
-  // Varre o alvo procurando o aglomerado de pixels novos mais próximo do centro (ponta do dardo)
-  let bestScore = 0;
-  let bestPt = null;
+  // Máscara do alvo útil (até a borda interna do anel preto, ignorando letras VIPER/RAZORBACK)
+  const maxAllowedR = BOARD_RADIUS + 16;
+  const step = 4;
+  const gridW = Math.floor(WARP_SIZE / step);
+  const activePts = [];
 
-  for (let y = 30; y < WARP_SIZE - 30; y += 4) {
-    for (let x = 30; x < WARP_SIZE - 30; x += 4) {
-      // Ignora pontos perto de dardos já registrados
-      if (detectedTips.some(reg => Math.hypot(reg.x - x, reg.y - y) < 28)) continue;
+  for (let gy = 4; gy < gridW - 4; gy++) {
+    const y = gy * step;
+    for (let gx = 4; gx < gridW - 4; gx++) {
+      const x = gx * step;
+      const distCenter = Math.hypot(x - CENTER, y - CENTER);
+      if (distCenter > maxAllowedR) continue;
+
+      // Ignora área próxima aos dardos já registrados
+      if (detectedTips.some(reg => Math.hypot(reg.x - x, reg.y - y) < 34)) continue;
 
       const idx = (y * WARP_SIZE + x) * 4;
-      const diff = (
-        Math.abs(currData[idx] - cleanRefData[idx]) +
-        Math.abs(currData[idx + 1] - cleanRefData[idx + 1]) +
-        Math.abs(currData[idx + 2] - cleanRefData[idx + 2])
-      ) / 3;
+      const dr = Math.abs(currData[idx] - cleanRefData[idx]);
+      const dg = Math.abs(currData[idx + 1] - cleanRefData[idx + 1]);
+      const db = Math.abs(currData[idx + 2] - cleanRefData[idx + 2]);
+      const maxChDiff = Math.max(dr, dg, db);
+      const avgDiff = (dr + dg + db) / 3;
 
-      if (diff > pixelDiffThresh) {
-        // Confirma se há um corpo de dardo alongado conectado (vizinhos alterados)
-        let neighbors = 0;
-        for (let dy = -12; dy <= 12; dy += 4) {
-          for (let dx = -12; dx <= 12; dx += 4) {
-            const nIdx = ((y + dy) * WARP_SIZE + (x + dx)) * 4;
-            const nDiff = (
-              Math.abs(currData[nIdx] - cleanRefData[nIdx]) +
-              Math.abs(currData[nIdx + 1] - cleanRefData[nIdx + 1]) +
-              Math.abs(currData[nIdx + 2] - cleanRefData[nIdx + 2])
-            ) / 3;
-            if (nDiff > pixelDiffThresh) neighbors++;
-          }
-        }
-
-        if (neighbors >= 8 && neighbors <= 36) {
-          const distCenter = Math.hypot(x - CENTER, y - CENTER);
-          // A ponta do dardo fica mais próxima do centro do que a pena
-          const score = neighbors * (1 + (WARP_SIZE - distCenter) / WARP_SIZE);
-          if (score > bestScore) {
-            bestScore = score;
-            bestPt = { x, y, conf: 0.50 };
-          }
-        }
+      // Exige mudança real de cor/objeto e não apenas leve sombra cinza
+      if (avgDiff > pixelDiffThresh && maxChDiff > pixelDiffThresh + 12) {
+        activePts.push({ x, y, weight: avgDiff });
       }
     }
   }
 
-  return bestPt;
+  if (activePts.length < 10) return null;
+
+  // Agrupa os pixels conectados no maior componente (o novo dardo espetado)
+  const visited = new Uint8Array(activePts.length);
+  let bestCluster = [];
+
+  for (let i = 0; i < activePts.length; i++) {
+    if (visited[i]) continue;
+    const cluster = [];
+    const queue = [i];
+    visited[i] = 1;
+
+    while (queue.length > 0) {
+      const currIdx = queue.shift();
+      const p = activePts[currIdx];
+      cluster.push(p);
+
+      for (let j = 0; j < activePts.length; j++) {
+        if (!visited[j] && Math.hypot(activePts[j].x - p.x, activePts[j].y - p.y) <= 10) {
+          visited[j] = 1;
+          queue.push(j);
+        }
+      }
+    }
+
+    if (cluster.length > bestCluster.length) {
+      bestCluster = cluster;
+    }
+  }
+
+  if (bestCluster.length < 10 || bestCluster.length > 260) return null;
+
+  // Encontra o eixo principal do dardo (da pena até a agulha)
+  let cx = 0, cy = 0;
+  for (const p of bestCluster) {
+    cx += p.x;
+    cy += p.y;
+  }
+  cx /= bestCluster.length;
+  cy /= bestCluster.length;
+
+  // A extremidade mais fina/isolada do cluster (menor densidade de vizinhos) é a ponta metálica!
+  let tipCandidate = null;
+  let lowestDensity = Infinity;
+
+  for (const p of bestCluster) {
+    let localNeighbors = 0;
+    for (const q of bestCluster) {
+      if (Math.hypot(p.x - q.x, p.y - q.y) <= 14) {
+        localNeighbors++;
+      }
+    }
+    // A pena (flight) é larga (muitos vizinhos); a agulha é fina (poucos vizinhos)
+    if (localNeighbors < lowestDensity) {
+      lowestDensity = localNeighbors;
+      tipCandidate = p;
+    }
+  }
+
+  if (!tipCandidate) return null;
+  return { x: tipCandidate.x, y: tipCandidate.y, conf: 0.55 };
 }
 
 async function runYoloFrame(forceManual = false) {
@@ -1308,7 +1339,7 @@ async function runYoloFrame(forceManual = false) {
     if (outTensor.dispose) outTensor.dispose();
     if (inputTensor.dispose) inputTensor.dispose();
 
-    // Se a IA Pose não atingir o limiar mas o usuário salvou Fundo Limpo, usa o reforço híbrido
+    // Se a IA Pose não atingir o limiar mas o usuário salvou Fundo Limpo, usa o detector de ponta refinado
     if (parsed.tips.length <= currentTurnDarts.length && cleanRefData) {
       const diffTip = detectTipByCleanDiff();
       if (diffTip) {
@@ -1371,6 +1402,9 @@ function parseYoloPoseTipsInWarp(data, dims, confThresh) {
     const wx = rawX * scale;
     const wy = rawY * scale;
 
+    // Ignora detecções fora do raio útil do alvo (evita falso positivo nas letras VIPER/RAZORBACK)
+    if (Math.hypot(wx - CENTER, wy - CENTER) > BOARD_RADIUS + 20) continue;
+
     const dup = tips.find(d => Math.hypot(d.x - wx, d.y - wy) < 18);
     if (!dup) {
       tips.push({ x: wx, y: wy, conf });
@@ -1390,7 +1424,7 @@ function processPoseDetectionsInWarp(warpTipCandidates, maxRawConf = 0, forceMan
   lastAiDiagnostic = `IA Pose • Dardos: ${warpTipCandidates.length} (pico: ${peakPct}% • sens: ${val})`;
   updateCameraStatusText(lastAiDiagnostic, 'ready');
 
-  if (!forceManual && warpTipCandidates.length === 0 && currentTurnDarts.length > 0) {
+  if (!forceManual && warpTipCandidates.length === 0 && currentTurnDarts.length > 0 && !cleanRefData) {
     emptyBoardFrames++;
     yoloStableCount = 0;
     lastCandidateTip = null;
@@ -1405,7 +1439,7 @@ function processPoseDetectionsInWarp(warpTipCandidates, maxRawConf = 0, forceMan
 
   if (warpTipCandidates.length > currentTurnDarts.length && currentTurnDarts.length < 3) {
     const unmatched = warpTipCandidates.filter(cand =>
-      !detectedTips.some(reg => Math.hypot(reg.x - cand.x, reg.y - cand.y) < 22)
+      !detectedTips.some(reg => Math.hypot(reg.x - cand.x, reg.y - cand.y) < 24)
     );
 
     if (unmatched.length > 0) {
