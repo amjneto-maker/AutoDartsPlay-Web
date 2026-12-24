@@ -23,7 +23,7 @@ let points = [];
 let perspectiveMatrix = null;
 let cameraZoom = 1.0;
 
-// Variáveis da IA declaradas no topo para evitar erro de referência
+// Variáveis da IA
 let yoloSession = null;
 let yoloRunning = false;
 let yoloStableCount = 0;
@@ -36,12 +36,10 @@ async function setCameraZoom(val) {
   const label = document.getElementById('zoomLabel');
   if (label) label.textContent = cameraZoom.toFixed(1) + 'x';
 
-  // Limpa pontos parciais salvos antes do zoom para não misturar escalas
   if (!aiCalibratedLocked) {
     cornerMemory = { 1: null, 2: null, 3: null, 4: null };
   }
 
-  // Tenta aplicar zoom nativo da lente do celular (hardware) se suportado
   if (video && video.srcObject) {
     const track = video.srcObject.getVideoTracks()[0];
     if (track && track.getCapabilities) {
@@ -89,7 +87,6 @@ const SECTORS = [
   3, 19, 7, 16, 8, 11, 14, 9, 12, 5
 ];
 
-// Alterna entre Câmera (Calibrar) e Alvo Calibrado na versão mobile
 function setMobileCanvasView(view) {
   const camCard = document.getElementById('camCard');
   const warpCard = document.getElementById('warpCard');
@@ -141,11 +138,7 @@ function updateCameraStatus() {
     return;
   }
   if (yoloSession) {
-    if (points.length === 4) {
-      camStatusEl.textContent = 'IA: Alvo calibrado! Pode lançar.';
-    } else {
-      camStatusEl.textContent = lastAiDiagnostic;
-    }
+    camStatusEl.textContent = lastAiDiagnostic;
     camStatusEl.className = 'status-badge ready';
     return;
   }
@@ -213,7 +206,6 @@ function attachStream(stream) {
 
   video.onloadedmetadata = onVideoReady;
   video.onplaying = onVideoReady;
-
   video.play().then(onVideoReady).catch(() => {});
 
   if (!loopStarted) {
@@ -353,7 +345,6 @@ function processLoop() {
     computeHomography();
   }
 
-  // Roda o OpenCV apenas a cada 4 frames (~15 FPS) para nunca pesar o celular
   frameSkip++;
   if (cvReady && perspectiveMatrix && video.readyState >= 2 && frameSkip % 4 === 0) {
     let src = cv.imread(canvasCam);
@@ -363,11 +354,19 @@ function processLoop() {
     if (latestCleanWarp) latestCleanWarp.delete();
     latestCleanWarp = dst.clone();
 
+    // Captura automaticamente o fundo limpo na primeira vez que calibrar
+    if (!baseGrayMat && currentTurnDarts.length === 0) {
+      cleanBoardMat = getProcessedGray(latestCleanWarp);
+      baseGrayMat = cleanBoardMat.clone();
+      prevFrameGray = cleanBoardMat.clone();
+      if (btnDetect) btnDetect.disabled = false;
+    }
+
     cv.imshow('canvasWarp', dst);
     drawOverlayGrid();
 
-    // Só roda o modo antigo do OpenCV se a IA não estiver carregada
-    if (!yoloSession && baseGrayMat && autoDetectToggle && autoDetectToggle.checked) {
+    // Roda OpenCV em paralelo como apoio caso a IA não detecte algum dardo
+    if (baseGrayMat && autoDetectToggle && autoDetectToggle.checked) {
       runAutoDetection(latestCleanWarp);
     }
 
@@ -438,7 +437,11 @@ btnBase.addEventListener('click', () => {
 });
 
 btnDetect.addEventListener('click', () => {
-  if (!cvReady || !latestCleanWarp || !baseGrayMat) return;
+  if (!cvReady || !latestCleanWarp) return;
+  if (!baseGrayMat) {
+    cleanBoardMat = getProcessedGray(latestCleanWarp);
+    baseGrayMat = cleanBoardMat.clone();
+  }
   let currentGray = getProcessedGray(latestCleanWarp);
   const threshVal = parseInt(document.getElementById('sensitivitySlider').value, 10);
   detectDartFromMat(currentGray, threshVal);
@@ -508,7 +511,7 @@ function runAutoDetection(currentRgbaMat) {
 
   if (autoState === 'MOVING') {
     stableFrames++;
-    if (stableFrames >= 22) {
+    if (stableFrames >= 16) {
       autoState = 'IDLE';
       stableFrames = 0;
 
@@ -520,10 +523,10 @@ function runAutoDetection(currentRgbaMat) {
         cleanBoardMat = currentGray.clone();
         baseGrayMat = currentGray.clone();
         nextTurn();
-        cooldownFrames = 40;
+        cooldownFrames = 30;
       } else if (currentTurnDarts.length < 3) {
         detectDartFromMat(currentGray, threshVal);
-        cooldownFrames = 35;
+        cooldownFrames = 25;
       } else {
         updateStatus('Retire os 3 dardos do alvo para continuar!', 'busy');
       }
@@ -570,7 +573,7 @@ function detectDartFromMat(currentGray, threshVal = 55) {
     let thickness = Math.max(1, Math.min(w, h));
     let elongation = length / thickness;
 
-    if (area > 180 && length > 30 && elongation >= 1.7) {
+    if (area > 160 && length > 26 && elongation >= 1.6) {
       let candidateScore = area * Math.min(elongation, 5);
       if (candidateScore > bestScore) {
         bestScore = candidateScore;
@@ -586,9 +589,12 @@ function detectDartFromMat(currentGray, threshVal = 55) {
     bestContour.delete();
 
     if (tip) {
-      const result = calculateDartScore(tip.x, tip.y);
-      registerThrow(result);
-      detectedTips.push({ x: tip.x, y: tip.y });
+      const alreadyExists = detectedTips.some(t => Math.hypot(t.x - tip.x, t.y - tip.y) < 18);
+      if (!alreadyExists) {
+        const result = calculateDartScore(tip.x, tip.y);
+        registerThrow(result);
+        detectedTips.push({ x: tip.x, y: tip.y });
+      }
 
       baseGrayMat.delete();
       baseGrayMat = currentGray.clone();
@@ -1016,7 +1022,7 @@ function scheduleNextYoloFrame() {
   setTimeout(async () => {
     await runYoloFrame();
     scheduleNextYoloFrame();
-  }, 750);
+  }, 600);
 }
 
 function updateCameraStatusText(msg, type) {
@@ -1036,8 +1042,7 @@ async function runYoloFrame() {
     const sx = (canvasCam.width - size) / 2;
     const sy = (canvasCam.height - size) / 2;
 
-    // Realça brilho e contraste para a IA enxergar as bordas mesmo na sombra
-    aiCtx.filter = 'brightness(1.25) contrast(1.25)';
+    aiCtx.filter = 'brightness(1.2) contrast(1.2)';
     aiCtx.drawImage(canvasCam, sx, sy, size, size, 0, 0, 640, 640);
     aiCtx.filter = 'none';
 
@@ -1104,7 +1109,7 @@ function parseYoloAllDetections(data, dims, sx, sy, cropSize, confThresh) {
     const cx = sx + rawX * scale;
     const cy = sy + rawY * scale;
 
-    const dup = all.find(d => d.cls === bestCls && Math.hypot(d.x - cx, d.y - cy) < 22);
+    const dup = all.find(d => d.cls === bestCls && Math.hypot(d.x - cx, d.y - cy) < 18);
     if (!dup) {
       all.push({ cls: bestCls, x: cx, y: cy, conf: maxConf });
     } else if (maxConf > dup.conf) {
@@ -1171,7 +1176,6 @@ function processAiDetections(all) {
       const cx = rawPts.reduce((acc, p) => acc + p.x, 0) / 4;
       const cy = rawPts.reduce((acc, p) => acc + p.y, 0) / 4;
 
-      // Ordena automaticamente no sentido horário: Topo, Direita, Baixo, Esquerda
       const sorted = rawPts
         .map(p => ({ ...p, angle: Math.atan2(p.y - cy, p.x - cx) }))
         .sort((a, b) => a.angle - b.angle);
@@ -1196,7 +1200,6 @@ function processAiDetections(all) {
       const span2 = Math.hypot(ordered[1].x - ordered[3].x, ordered[1].y - ordered[3].y);
       const minSpan = Math.min(canvasCam.width, canvasCam.height) * 0.14;
 
-      // Verifica se há dois pontos praticamente em cima um do outro
       let hasOverlap = false;
       for (let i = 0; i < 4; i++) {
         const next = ordered[(i + 1) % 4];
@@ -1213,7 +1216,6 @@ function processAiDetections(all) {
         lastAiDiagnostic = 'IA: Alvo calibrado e travado!';
         updateCameraStatusText(lastAiDiagnostic, 'ready');
       } else {
-        // Remove apenas o ponto real com menor confiança para destravar
         const realPoints = [p1, p2, p3, p4]
           .map((pt, idx) => ({ pt, clsId: idx + 1 }))
           .filter(item => item.pt !== null)
@@ -1241,13 +1243,20 @@ function processAiDetections(all) {
 
   if (!perspectiveMatrix || !cvReady) return;
 
-  const dartCandidates = all.filter(d => d.cls === dartClass && d.conf >= 0.35);
-  lastAiDiagnostic = `IA Ativa • Dardos vistos: ${dartCandidates.length}`;
+  // Confiança reduzida para 0.18 para enxergar dardos metálicos finos ou na sombra
+  const dartCandidates = all.filter(d => d.cls === dartClass && d.conf >= 0.18);
+  const maxDartConf = dartCandidates.length > 0
+    ? Math.round(Math.max(...dartCandidates.map(d => d.conf)) * 100)
+    : 0;
+
+  lastAiDiagnostic = dartCandidates.length > 0
+    ? `IA Ativa • Dardos vistos: ${dartCandidates.length} (${maxDartConf}%)`
+    : 'IA Ativa • Aguardando lançamento...';
   updateCameraStatusText(lastAiDiagnostic, 'ready');
 
   if (dartCandidates.length === 0 && currentTurnDarts.length > 0) {
     yoloStableCount++;
-    if (yoloStableCount >= 2) {
+    if (yoloStableCount >= 3) {
       yoloStableCount = 0;
       nextTurn();
     }
@@ -1256,7 +1265,7 @@ function processAiDetections(all) {
 
   if (dartCandidates.length > currentTurnDarts.length && currentTurnDarts.length < 3) {
     const unmatched = dartCandidates.filter(cand =>
-      !registeredCamTips.some(reg => Math.hypot(reg.x - cand.x, reg.y - cand.y) < 28)
+      !registeredCamTips.some(reg => Math.hypot(reg.x - cand.x, reg.y - cand.y) < 22)
     );
 
     if (unmatched.length > 0) {
