@@ -1082,19 +1082,16 @@ function parseYoloAllDetections(data, dims, sx, sy, cropSize, confThresh) {
 }
 
 function processAiDetections(all) {
-  // Se o usuário já marcou os 4 pontos manualmente, trava imediatamente
   if (points.length === 4 && !aiCalibratedLocked) {
     aiCalibratedLocked = true;
     if (cvReady) computeHomography();
     btnBase.disabled = false;
   }
 
-  // Descobre dinamicamente se os cantos são classes (1,2,3,4) ou (0,1,2,3)
   const hasClass4Corner = all.some(d => d.cls === 4);
   const cornerClasses = hasClass4Corner ? [1, 2, 3, 4] :;
   const dartClass = hasClass4Corner ? 0 : 4;
 
-  // Tenta calibrar automaticamente enquanto não estiver travado
   if (!aiCalibratedLocked && points.length < 4) {
     const foundCorners = cornerClasses.map(clsId =>
       all.filter(d => d.cls === clsId).sort((a, b) => b.conf - a.conf)[0]
@@ -1102,11 +1099,9 @@ function processAiDetections(all) {
 
     const validCorners = foundCorners.filter(Boolean);
 
-    // Se achou os 4 pontos OU achou 3 pontos (calcula o 4º por simetria do alvo)
     if ((validCorners.length === 4 || validCorners.length === 3) && cvReady) {
       let raw4 = [...validCorners];
 
-      // Completa o 4º ponto ausente usando o ponto oposto
       if (raw4.length === 3) {
         const [pA, pB, pC] = raw4;
         const dAB = Math.hypot(pA.x - pB.x, pA.y - pB.y);
@@ -1124,7 +1119,6 @@ function processAiDetections(all) {
         raw4.push(missingPt);
       }
 
-      // Ordena geometricamente: 1º Topo (20), 2º Direita (6), 3º Base (3), 4º Esquerda (11)
       const cx = raw4.reduce((s, p) => s + p.x, 0) / 4;
       const cy = raw4.reduce((s, p) => s + p.y, 0) / 4;
 
@@ -1150,7 +1144,6 @@ function processAiDetections(all) {
 
   if (!perspectiveMatrix || !cvReady) return;
 
-  // Detecta dardos usando o índice correto da classe
   const dartCandidates = all.filter(d => d.cls === dartClass);
   lastAiDiagnostic = `IA Ativa • Dardos vistos: ${dartCandidates.length}`;
   updateCameraStatusText(lastAiDiagnostic, 'ready');
