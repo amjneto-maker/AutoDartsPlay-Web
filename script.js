@@ -27,6 +27,7 @@ let cameraZoom = 1.0;
 let yoloSession = null;
 let yoloRunning = false;
 let yoloStableCount = 0;
+let yoloEmptyFrames = 0;
 let aiCalibratedLocked = false;
 let lastAiDiagnostic = 'IA Pronta! Aponte para o alvo...';
 let cornerMemory = { 1: null, 2: null, 3: null, 4: null };
@@ -345,8 +346,9 @@ function processLoop() {
     computeHomography();
   }
 
+  // Roda o OpenCV a cada 3 frames (~20 FPS) para resposta rápida sem pesar no celular
   frameSkip++;
-  if (cvReady && perspectiveMatrix && video.readyState >= 2 && frameSkip % 4 === 0) {
+  if (cvReady && perspectiveMatrix && video.readyState >= 2 && frameSkip % 3 === 0) {
     let src = cv.imread(canvasCam);
     let dst = new cv.Mat();
     cv.warpPerspective(src, dst, perspectiveMatrix, new cv.Size(WARP_SIZE, WARP_SIZE));
@@ -354,7 +356,6 @@ function processLoop() {
     if (latestCleanWarp) latestCleanWarp.delete();
     latestCleanWarp = dst.clone();
 
-    // Captura automaticamente o fundo limpo na primeira vez que calibrar
     if (!baseGrayMat && currentTurnDarts.length === 0) {
       cleanBoardMat = getProcessedGray(latestCleanWarp);
       baseGrayMat = cleanBoardMat.clone();
@@ -365,7 +366,6 @@ function processLoop() {
     cv.imshow('canvasWarp', dst);
     drawOverlayGrid();
 
-    // Roda OpenCV em paralelo como apoio caso a IA não detecte algum dardo
     if (baseGrayMat && autoDetectToggle && autoDetectToggle.checked) {
       runAutoDetection(latestCleanWarp);
     }
@@ -389,7 +389,7 @@ function drawOverlayGrid() {
 
   detectedTips.forEach((tip, i) => {
     ctxWarp.beginPath();
-    ctxWarp.arc(tip.x, tip.y, 7, 0, Math.PI * 2);
+    ctxWarp.arc(tip.x, tip.y, 8, 0, Math.PI * 2);
     ctxWarp.fillStyle = '#22c55e';
     ctxWarp.fill();
     ctxWarp.lineWidth = 2;
@@ -397,7 +397,7 @@ function drawOverlayGrid() {
     ctxWarp.stroke();
     ctxWarp.fillStyle = '#ffffff';
     ctxWarp.font = 'bold 14px sans-serif';
-    ctxWarp.fillText(`D${i + 1}`, tip.x + 10, tip.y - 6);
+    ctxWarp.fillText(`D${i + 1}`, tip.x + 11, tip.y - 6);
   });
 }
 
@@ -408,9 +408,10 @@ function getProcessedGray(rgbaMat) {
   return gray;
 }
 
+// Máscara ampliada para também enxergar dardos que caíram na borda externa (FORA / 0)
 function applyBoardMask(binaryMat) {
   let mask = cv.Mat.zeros(WARP_SIZE, WARP_SIZE, cv.CV_8UC1);
-  cv.circle(mask, new cv.Point(CENTER, CENTER), BOARD_RADIUS + 18, new cv.Scalar(255), -1);
+  cv.circle(mask, new cv.Point(CENTER, CENTER), BOARD_RADIUS + 28, new cv.Scalar(255), -1);
   cv.bitwise_and(binaryMat, mask, binaryMat);
   mask.delete();
 }
@@ -452,7 +453,7 @@ function hasDartsOnBoard(currentGray, threshVal) {
   let diff = new cv.Mat();
   let thresh = new cv.Mat();
   cv.absdiff(cleanBoardMat, currentGray, diff);
-  cv.threshold(diff, thresh, Math.max(threshVal, 50), 255, cv.THRESH_BINARY);
+  cv.threshold(diff, thresh, Math.max(threshVal, 48), 255, cv.THRESH_BINARY);
   applyBoardMask(thresh);
 
   let kernel = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(5, 5));
@@ -466,7 +467,7 @@ function hasDartsOnBoard(currentGray, threshVal) {
   let foundDart = false;
   for (let i = 0; i < contours.size(); ++i) {
     let cnt = contours.get(i);
-    if (cv.contourArea(cnt) > 240) {
+    if (cv.contourArea(cnt) > 220) {
       foundDart = true;
     }
     cnt.delete();
@@ -501,7 +502,7 @@ function runAutoDetection(currentRgbaMat) {
   motionDiff.delete();
   motionThresh.delete();
 
-  if (motionPixels > 850) {
+  if (motionPixels > 650) {
     autoState = 'MOVING';
     stableFrames = 0;
     updateStatus(currentTurnDarts.length >= 3 ? 'Retirando dardos...' : 'Movimento detectado...', 'busy');
@@ -511,7 +512,8 @@ function runAutoDetection(currentRgbaMat) {
 
   if (autoState === 'MOVING') {
     stableFrames++;
-    if (stableFrames >= 16) {
+    // Estabilização rápida (~0.8s após o impacto)
+    if (stableFrames >= 6) {
       autoState = 'IDLE';
       stableFrames = 0;
 
@@ -523,10 +525,10 @@ function runAutoDetection(currentRgbaMat) {
         cleanBoardMat = currentGray.clone();
         baseGrayMat = currentGray.clone();
         nextTurn();
-        cooldownFrames = 30;
+        cooldownFrames = 15;
       } else if (currentTurnDarts.length < 3) {
         detectDartFromMat(currentGray, threshVal);
-        cooldownFrames = 25;
+        cooldownFrames = 12;
       } else {
         updateStatus('Retire os 3 dardos do alvo para continuar!', 'busy');
       }
@@ -573,7 +575,7 @@ function detectDartFromMat(currentGray, threshVal = 55) {
     let thickness = Math.max(1, Math.min(w, h));
     let elongation = length / thickness;
 
-    if (area > 160 && length > 26 && elongation >= 1.6) {
+    if (area > 150 && length > 24 && elongation >= 1.5) {
       let candidateScore = area * Math.min(elongation, 5);
       if (candidateScore > bestScore) {
         bestScore = candidateScore;
@@ -589,11 +591,14 @@ function detectDartFromMat(currentGray, threshVal = 55) {
     bestContour.delete();
 
     if (tip) {
-      const alreadyExists = detectedTips.some(t => Math.hypot(t.x - tip.x, t.y - tip.y) < 18);
+      const alreadyExists = detectedTips.some(t => Math.hypot(t.x - tip.x, t.y - tip.y) < 16);
       if (!alreadyExists) {
+        detectedTips.push({ x: tip.x, y: tip.y });
         const result = calculateDartScore(tip.x, tip.y);
         registerThrow(result);
-        detectedTips.push({ x: tip.x, y: tip.y });
+        setMobileCanvasView('warp');
+      } else {
+        updateStatus();
       }
 
       baseGrayMat.delete();
@@ -833,13 +838,15 @@ function registerThrow(result) {
     }
   }
 
+  updateScoreUI();
+
   if (currentTurnDarts.length === 3) {
     saveCompletedTurnToHistory(false);
     updateStatus('3 dardos jogados! Retire os dardos do alvo.', 'busy');
   } else {
-    updateStatus(`Registrou ${result.label}! Jogue o próximo.`);
+    const pName = document.getElementById(currentPlayer === 0 ? 'p1NameInput' : 'p2NameInput')?.value || `Jogador ${currentPlayer + 1}`;
+    updateStatus(`${result.label} • Vez de ${pName}: Lance o ${currentTurnDarts.length + 1}º dardo`);
   }
-  updateScoreUI();
 }
 
 function saveCompletedTurnToHistory(isBust) {
@@ -1022,7 +1029,7 @@ function scheduleNextYoloFrame() {
   setTimeout(async () => {
     await runYoloFrame();
     scheduleNextYoloFrame();
-  }, 600);
+  }, 450);
 }
 
 function updateCameraStatusText(msg, type) {
@@ -1243,7 +1250,6 @@ function processAiDetections(all) {
 
   if (!perspectiveMatrix || !cvReady) return;
 
-  // Confiança reduzida para 0.18 para enxergar dardos metálicos finos ou na sombra
   const dartCandidates = all.filter(d => d.cls === dartClass && d.conf >= 0.18);
   const maxDartConf = dartCandidates.length > 0
     ? Math.round(Math.max(...dartCandidates.map(d => d.conf)) * 100)
@@ -1254,33 +1260,40 @@ function processAiDetections(all) {
     : 'IA Ativa • Aguardando lançamento...';
   updateCameraStatusText(lastAiDiagnostic, 'ready');
 
+  // Exige 6 frames vazios seguidos (~2.7s) para não resetar o turno por engano se um dardo cair fora
   if (dartCandidates.length === 0 && currentTurnDarts.length > 0) {
-    yoloStableCount++;
-    if (yoloStableCount >= 3) {
-      yoloStableCount = 0;
+    yoloEmptyFrames++;
+    if (yoloEmptyFrames >= 6) {
+      yoloEmptyFrames = 0;
       nextTurn();
     }
     return;
+  } else {
+    yoloEmptyFrames = 0;
   }
 
   if (dartCandidates.length > currentTurnDarts.length && currentTurnDarts.length < 3) {
     const unmatched = dartCandidates.filter(cand =>
-      !registeredCamTips.some(reg => Math.hypot(reg.x - cand.x, reg.y - cand.y) < 22)
+      !registeredCamTips.some(reg => Math.hypot(reg.x - cand.x, reg.y - cand.y) < 18)
     );
 
     if (unmatched.length > 0) {
       yoloStableCount++;
-      if (yoloStableCount >= 2) {
+      // Apenas 1 frame de confirmação para resposta imediata (< 0.5s)
+      if (yoloStableCount >= 1) {
         yoloStableCount = 0;
         const newTipCam = unmatched.sort((a, b) => b.conf - a.conf)[0];
         const warpedPt = transformPointWithHomography(newTipCam.x, newTipCam.y);
 
         if (warpedPt) {
-          registeredCamTips.push({ x: newTipCam.x, y: newTipCam.y });
-          const result = calculateDartScore(warpedPt.x, warpedPt.y);
-          registerThrow(result);
-          detectedTips.push(warpedPt);
-          setMobileCanvasView('warp');
+          const alreadyExists = detectedTips.some(t => Math.hypot(t.x - warpedPt.x, t.y - warpedPt.y) < 16);
+          if (!alreadyExists) {
+            registeredCamTips.push({ x: newTipCam.x, y: newTipCam.y });
+            detectedTips.push(warpedPt);
+            const result = calculateDartScore(warpedPt.x, warpedPt.y);
+            registerThrow(result);
+            setMobileCanvasView('warp');
+          }
         }
       }
     }
