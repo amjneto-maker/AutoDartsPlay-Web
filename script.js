@@ -1087,19 +1087,21 @@ let cornerMemory = { 1: null, 2: null, 3: null, 4: null };
 function processAiDetections(all) {
   if (points.length === 4 && !aiCalibratedLocked) {
     aiCalibratedLocked = true;
-    if (cvReady) computeHomography();
+    if (typeof computeHomography === 'function') {
+      try { computeHomography(); } catch (e) {}
+    }
     btnBase.disabled = false;
   }
 
-  const c1Id = 1; // Topo (20)
-  const c2Id = 2; // Direita (6)
-  const c3Id = 3; // Base (3)
-  const c4Id = 4; // Esquerda (11)
+  const c1Id = 1;
+  const c2Id = 2;
+  const c3Id = 3;
+  const c4Id = 4;
   const dartClass = 0;
 
-    if (!aiCalibratedLocked && points.length < 4) {
+  if (!aiCalibratedLocked && points.length < 4) {
     const now = Date.now();
-    const maxAgeMs = 10000; // Guarda os cantos vistos por 10 segundos
+    const maxAgeMs = 10000;
 
     new Array(c1Id, c2Id, c3Id, c4Id).forEach(clsId => {
       const bestNow = all
@@ -1124,7 +1126,6 @@ function processAiDetections(all) {
     let f3 = p3 ? { x: p3.x, y: p3.y } : null;
     let f4 = p4 ? { x: p4.x, y: p4.y } : null;
 
-    // Completa o 4º ponto por simetria se já tiver 3 cantos na memória
     if (f1 && f3 && f4 && !f2) {
       f2 = { x: f1.x + f3.x - f4.x, y: f1.y + f3.y - f4.y };
     } else if (f1 && f3 && f2 && !f4) {
@@ -1154,18 +1155,6 @@ function processAiDetections(all) {
         return;
       }
     } else {
-      const memList = new Array();
-      if (p1) memList.push(`c1(${Math.round(p1.conf * 100)}%)`);
-      if (p2) memList.push(`c2(${Math.round(p2.conf * 100)}%)`);
-      if (p3) memList.push(`c3(${Math.round(p3.conf * 100)}%)`);
-      if (p4) memList.push(`c4(${Math.round(p4.conf * 100)}%)`);
-
-      lastAiDiagnostic = `IA calibrando (${memList.length}/4): ${memList.join(', ') || 'aponte para o alvo'}`;
-      updateCameraStatusText(lastAiDiagnostic, 'busy');
-      return;
-    }
-  }
- else {
       const memList = new Array();
       if (p1) memList.push(`c1(${Math.round(p1.conf * 100)}%)`);
       if (p2) memList.push(`c2(${Math.round(p2.conf * 100)}%)`);
@@ -1222,3 +1211,4 @@ function transformPointWithHomography(x, y) {
   dstPt.delete();
   return res;
 }
+
