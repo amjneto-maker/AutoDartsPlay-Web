@@ -949,12 +949,13 @@ function manualHit(baseNum, mult) {
   }
 }
 // =========================================================
-// MOTOR DE IA OTIMIZADO (ZERO TRAVAMENTO + DIAGNÓSTICO)
+// MOTOR DE IA OTIMIZADO (SEM CONFLITO DE STATUS)
 // =========================================================
 let yoloSession = null;
 let yoloRunning = false;
 let yoloStableCount = 0;
 let aiCalibratedLocked = false;
+let lastAiDiagnostic = 'IA Pronta! Aponte para o alvo...';
 
 const aiCanvas = document.createElement('canvas');
 aiCanvas.width = 640;
@@ -964,17 +965,19 @@ const aiCtx = aiCanvas.getContext('2d', { willReadFrequently: true });
 async function initYoloModel() {
   if (typeof ort === 'undefined' || yoloSession) return;
   try {
-    updateCameraStatusText('Carregando IA (best.onnx)...', 'busy');
+    lastAiDiagnostic = 'Carregando IA (best.onnx)...';
+    updateCameraStatusText(lastAiDiagnostic, 'busy');
     ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr' + '.net/npm/onnxruntime-web@1.19.2/dist/';
     ort.env.wasm.numThreads = 1;
     yoloSession = await ort.InferenceSession.create('./best.onnx', {
-      executionProviders: ['wasm']
+      executionProviders: new Array('wasm')
     });
-    updateCameraStatusText('IA Pronta! Buscando alvo...', 'ready');
+    lastAiDiagnostic = 'IA Ativa! Buscando alvo...';
+    updateCameraStatusText(lastAiDiagnostic, 'ready');
     scheduleNextYoloFrame();
   } catch (err) {
-    console.error('Erro ao carregar best.onnx:', err);
-    updateCameraStatusText('Erro IA: ' + err.message, 'busy');
+    lastAiDiagnostic = 'Erro IA: ' + err.message;
+    updateCameraStatusText(lastAiDiagnostic, 'busy');
   }
 }
 
@@ -1013,7 +1016,7 @@ async function runYoloFrame() {
       float32Data[i + area * 2] = imgData[idx + 2] * 0.00392156862;
     }
 
-    const inputTensor = new ort.Tensor('float32', float32Data, [1, 3, 640, 640]);
+    const inputTensor = new ort.Tensor('float32', float32Data, new Array(1, 3, 640, 640));
     const feeds = {};
     feeds[yoloSession.inputNames.at(0)] = inputTensor;
 
@@ -1023,8 +1026,8 @@ async function runYoloFrame() {
 
     processAiDetections(allDetections);
   } catch (e) {
-    console.error('Erro na inferência IA:', e);
-    updateCameraStatusText('Erro leitura IA: ' + e.message, 'busy');
+    lastAiDiagnostic = 'Erro leitura IA: ' + e.message;
+    updateCameraStatusText(lastAiDiagnostic, 'busy');
   } finally {
     yoloRunning = false;
   }
@@ -1102,9 +1105,11 @@ function processAiDetections(all) {
       computeHomography();
       aiCalibratedLocked = true;
       btnBase.disabled = false;
-      updateCameraStatusText('IA: Alvo calibrado! Pode lançar.', 'ready');
+      lastAiDiagnostic = 'IA: Alvo calibrado! Pode lançar.';
+      updateCameraStatusText(lastAiDiagnostic, 'ready');
     } else {
-      updateCameraStatusText(`IA: ${calCandidates.length}/4 pts | Dardos: ${dartCandidates.length}`, 'busy');
+      lastAiDiagnostic = `IA: ${calCandidates.length}/4 pts | Dardos: ${dartCandidates.length}`;
+      updateCameraStatusText(lastAiDiagnostic, 'busy');
       return;
     }
   }
@@ -1141,7 +1146,7 @@ function processAiDetections(all) {
 
 function transformPointWithHomography(x, y) {
   if (!perspectiveMatrix) return null;
-  let srcPt = cv.matFromArray(1, 1, cv.CV_32FC2, [x, y]);
+  let srcPt = cv.matFromArray(1, 1, cv.CV_32FC2, new Array(x, y));
   let dstPt = new cv.Mat();
   cv.perspectiveTransform(srcPt, dstPt, perspectiveMatrix);
   const res = { x: dstPt.data32F.at(0), y: dstPt.data32F.at(1) };
