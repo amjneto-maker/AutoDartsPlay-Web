@@ -1097,11 +1097,11 @@ function processAiDetections(all) {
   const dartClass = 0;
 
   if (!aiCalibratedLocked && points.length < 4) {
-    // Filtra apenas detecções firmes (>= 0.40) para não pegar ruído no meio do alvo
-    const p1 = all.filter(d => d.cls === c1Id && d.conf >= 0.40).sort((a, b) => b.conf - a.conf).at(0);
-    const p2 = all.filter(d => d.cls === c2Id && d.conf >= 0.40).sort((a, b) => b.conf - a.conf).at(0);
-    const p3 = all.filter(d => d.cls === c3Id && d.conf >= 0.40).sort((a, b) => b.conf - a.conf).at(0);
-    const p4 = all.filter(d => d.cls === c4Id && d.conf >= 0.40).sort((a, b) => b.conf - a.conf).at(0);
+    // Aceita confiança >= 0.25 porque a validação geométrica logo abaixo já filtra falsos positivos
+    const p1 = all.filter(d => d.cls === c1Id && d.conf >= 0.25).sort((a, b) => b.conf - a.conf).at(0);
+    const p2 = all.filter(d => d.cls === c2Id && d.conf >= 0.25).sort((a, b) => b.conf - a.conf).at(0);
+    const p3 = all.filter(d => d.cls === c3Id && d.conf >= 0.25).sort((a, b) => b.conf - a.conf).at(0);
+    const p4 = all.filter(d => d.cls === c4Id && d.conf >= 0.25).sort((a, b) => b.conf - a.conf).at(0);
 
     if (p1 && p2 && p3 && p4 && cvReady) {
       const distVertical = Math.hypot(p1.x - p3.x, p1.y - p3.y);
@@ -1133,12 +1133,13 @@ function processAiDetections(all) {
         return;
       }
     } else {
-      const seen = all.filter(d => d.conf >= 0.35).map(d => `c${d.cls}(${Math.round(d.conf * 100)}%)`).join(', ');
+      const seen = all.filter(d => d.conf >= 0.25).map(d => `c${d.cls}(${Math.round(d.conf * 100)}%)`).join(', ');
       lastAiDiagnostic = `IA buscando 4 cantos (viu: ${seen || 'nada'})`;
       updateCameraStatusText(lastAiDiagnostic, 'busy');
       return;
     }
   }
+
 
   if (!perspectiveMatrix || !cvReady) return;
 
