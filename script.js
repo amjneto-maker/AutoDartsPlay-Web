@@ -16,6 +16,7 @@ const playerCountEl = document.getElementById('playerCount');
 const autoDetectToggle = document.getElementById('autoDetectToggle');
 const sensitivitySlider = document.getElementById('sensitivitySlider');
 
+let cvReady = false;
 let cameraReady = false;
 let cameraErrorMsg = '';
 let loopStarted = false;
@@ -47,7 +48,7 @@ let stableCycleCount = 0;
 let emptyCycleCount = 0;
 let lastDiagnostic = 'Calibre os 4 pontos da borda do alvo';
 
-const CALIB_STORAGE_KEY = 'darts_calibration_points_v14';
+const CALIB_STORAGE_KEY = 'darts_calibration_points_v15';
 
 // =========================================================
 // BOTÃO DESFAZER PONTO DE CALIBRAÇÃO
@@ -159,7 +160,6 @@ let scores = [501, 501];
 let turnStartScore = 501;
 let currentTurnDarts = [];
 let historyStack = [];
-let gameFinished = false;
 
 const WARP_SIZE = 500;
 const CENTER = WARP_SIZE / 2;
@@ -192,7 +192,7 @@ function setMobileCanvasView(view) {
 
 window.addEventListener('DOMContentLoaded', () => {
   try {
-    ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8', 'v9', 'v10', 'v11', 'v12', 'v13'].forEach(v => {
+    ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8', 'v9', 'v10', 'v11', 'v12', 'v13', 'v14'].forEach(v => {
       localStorage.removeItem('darts_calibration_points_' + v);
     });
   } catch (e) {}
@@ -206,12 +206,14 @@ window.addEventListener('DOMContentLoaded', () => {
   startDetectionLoop();
 });
 
+function onOpenCvReady() {
+  cvReady = true;
+}
 
 function getSensitivityConfig() {
   const val = sensitivitySlider ? parseInt(sensitivitySlider.value, 10) : 55;
   const norm = Math.max(0, Math.min(1, (val - 10) / 90));
-  // Limiar mais conservador: reduz ruído do sensor e variações de iluminação.
-  const diffThresh = Math.round(74 - norm * 26);
+  const diffThresh = Math.round(64 - norm * 32);
   return { val, diffThresh };
 }
 
@@ -880,7 +882,6 @@ function initGame() {
   stableCycleCount = 0;
   emptyCycleCount = 0;
   historyStack = [];
-  gameFinished = false;
   playerTurnHistory = [[], []];
 
   const isSingle = numPlayers === 1;
@@ -898,16 +899,13 @@ function initGame() {
 }
 
 function registerThrow(result) {
-  if (gameFinished || currentTurnDarts.length >= 3) return;
-
   historyStack.push({
     player: currentPlayer,
     scores: [scores[0], scores[1]],
     darts: [...currentTurnDarts],
     tips: detectedTips.map(t => ({ x: t.x, y: t.y })),
     camTips: registeredCamTips.map(t => ({ x: t.x, y: t.y })),
-    pHistory: [[...playerTurnHistory[0]], [...playerTurnHistory[1]]],
-    gameFinished
+    pHistory: [[...playerTurnHistory[0]], [...playerTurnHistory[1]]]
   });
   btnUndo.disabled = false;
 
@@ -932,7 +930,6 @@ function registerThrow(result) {
     if (remaining === 0 && result.isDouble) {
       saveCompletedTurnToHistory(false);
       updateScoreUI();
-      gameFinished = true;
       const winnerName = document.getElementById(currentPlayer === 0 ? 'p1NameInput' : 'p2NameInput').value;
       updateStatus(`🏆 ${winnerName.toUpperCase()} VENCEU!`, 'ready');
       return;
@@ -958,7 +955,6 @@ function saveCompletedTurnToHistory(isBust) {
 }
 
 function nextTurn() {
-  if (gameFinished) return;
   currentTurnDarts = [];
   detectedTips = [];
   registeredCamTips = [];
@@ -1021,7 +1017,6 @@ btnUndo.addEventListener('click', () => {
   detectedTips = last.tips.map(t => ({ x: t.x, y: t.y }));
   registeredCamTips = (last.camTips || []).map(t => ({ x: t.x, y: t.y }));
   playerTurnHistory = last.pHistory;
-  gameFinished = Boolean(last.gameFinished);
   lastCandidateTip = null;
   stableCycleCount = 0;
   btnUndo.disabled = historyStack.length === 0;
@@ -1106,13 +1101,13 @@ function manualHit(baseNum, mult) {
 }
 
 // =========================================================
-// MOTOR DE DETECÇÃO RÁPIDO COM REMOÇÃO DE SOMBRA E RESET LIMPO
+// MOTOR DE DETECÇÃO RÁPIDO COM RESET CONFIÁVEL AO LIMPAR O ALVO
 // =========================================================
 
 function startDetectionLoop() {
   setInterval(() => {
     runDartDetectionCycle(false);
-  }, 180);
+  }, 160);
 }
 
 function updateCameraStatusText(msg, type) {
@@ -1138,8 +1133,6 @@ function isCameraMoving() {
   return (diffSum / (frame.length / 16)) > 24;
 }
 
-// Detecta mudanças persistentes e com formato alongado, reduzindo falsos dardos
-// causados por ruído do sensor, textura do sisal e pequenas mudanças de luz.
 function findDartClustersAgainstEmptyBoard() {
   if (!emptyBoardPixels) return [];
   const { diffThresh } = getSensitivityConfig();
@@ -1159,66 +1152,65 @@ function findDartClustersAgainstEmptyBoard() {
       const idx = (y * WARP_SIZE + x) * 4;
       const r0 = emptyBoardPixels[idx], g0 = emptyBoardPixels[idx + 1], b0 = emptyBoardPixels[idx + 2];
       const r1 = currData[idx], g1 = currData[idx + 1], b1 = currData[idx + 2];
-      const avgDiff = (Math.abs(r1-r0) + Math.abs(g1-g0) + Math.abs(b1-b0)) / 3;
+
+      const dr = Math.abs(r1 - r0);
+      const dg = Math.abs(g1 - g0);
+      const db = Math.abs(b1 - b0);
+      const avgDiff = (dr + dg + db) / 3;
+
       if (avgDiff <= diffThresh) continue;
 
       const lum0 = Math.max(1, r0 + g0 + b0);
       const lum1 = Math.max(1, r1 + g1 + b1);
       const chromaShift = (
-        Math.abs((r1/lum1) - (r0/lum0)) +
-        Math.abs((g1/lum1) - (g0/lum0)) +
-        Math.abs((b1/lum1) - (b0/lum0))
+        Math.abs((r1 / lum1) - (r0 / lum0)) +
+        Math.abs((g1 / lum1) - (g0 / lum0)) +
+        Math.abs((b1 / lum1) - (b0 / lum0))
       ) * 255;
 
-      // Evita aceitar pequenas oscilações cromáticas ou sombras suaves.
-      if (chromaShift > 24 || avgDiff > diffThresh + 30) {
-        activePts.push({ x, y, gx, gy });
+      if (chromaShift > 16 || avgDiff > diffThresh + 24) {
+        activePts.push({ x, y });
       }
     }
   }
 
-  if (activePts.length < 7) return [];
-
-  // Agrupamento espacial por células: evita a comparação O(n²) que atrasava a remoção.
-  const buckets = new Map();
-  for (let i = 0; i < activePts.length; i++) {
-    const key = `${activePts[i].gx},${activePts[i].gy}`;
-    if (!buckets.has(key)) buckets.set(key, []);
-    buckets.get(key).push(i);
-  }
+  if (activePts.length < 5) return [];
 
   const visited = new Uint8Array(activePts.length);
-  const allFoundTips = [];
+  const clusters = [];
+
   for (let i = 0; i < activePts.length; i++) {
     if (visited[i]) continue;
-    const queue = [i];
     const cluster = [];
+    const queue = [i];
     visited[i] = 1;
 
-    for (let q = 0; q < queue.length; q++) {
-      const idx = queue[q];
-      const point = activePts[idx];
-      cluster.push(point);
-      for (let oy = -3; oy <= 3; oy++) {
-        for (let ox = -3; ox <= 3; ox++) {
-          const neighbors = buckets.get(`${point.gx + ox},${point.gy + oy}`);
-          if (!neighbors) continue;
-          for (const ni of neighbors) {
-            if (visited[ni]) continue;
-            const other = activePts[ni];
-            if (Math.hypot(other.x - point.x, other.y - point.y) <= 10) {
-              visited[ni] = 1;
-              queue.push(ni);
-            }
-          }
+    while (queue.length > 0) {
+      const currIdx = queue.shift();
+      const p = activePts[currIdx];
+      cluster.push(p);
+
+      for (let j = 0; j < activePts.length; j++) {
+        if (!visited[j] && Math.hypot(activePts[j].x - p.x, activePts[j].y - p.y) <= 10) {
+          visited[j] = 1;
+          queue.push(j);
         }
       }
     }
 
-    if (cluster.length < 7 || cluster.length > 250) continue;
-    const tip = extractPreciseTipFromCluster(cluster);
-    if (tip) allFoundTips.push(tip);
+    if (cluster.length >= 5 && cluster.length <= 420) {
+      clusters.push(cluster);
+    }
   }
+
+  const allFoundTips = [];
+  for (const cluster of clusters) {
+    const tip = extractPreciseTipFromCluster(cluster);
+    if (tip) {
+      allFoundTips.push(tip);
+    }
+  }
+
   return allFoundTips;
 }
 
@@ -1239,13 +1231,6 @@ function extractPreciseTipFromCluster(cluster) {
     syy += dy * dy;
     sxy += dx * dy;
   }
-
-  const trace = sxx + syy;
-  const spread = Math.sqrt(Math.max(0, (sxx - syy) ** 2 + 4 * sxy * sxy));
-  const major = (trace + spread) / 2;
-  const minor = Math.max(1, (trace - spread) / 2);
-  const elongation = major / minor;
-  if (elongation < 2.0 || Math.sqrt(major / cluster.length) < 5) return null;
 
   const angle = 0.5 * Math.atan2(2 * sxy, sxx - syy);
   const vx = Math.cos(angle);
@@ -1316,11 +1301,21 @@ function runDartDetectionCycle(forceManual = false) {
     const currentTipsOnBoard = findDartClustersAgainstEmptyBoard();
     const { val } = getSensitivityConfig();
 
-    lastDiagnostic = `Ativo • Dardos no alvo: ${currentTipsOnBoard.length} (Sens: ${val})`;
-    updateCameraStatusText(lastDiagnostic, 'ready');
+    // Verifica quantos dos dardos já registrados ainda continuam espetados no alvo
+    const remainingRegisteredDarts = detectedTips.filter(reg =>
+      currentTipsOnBoard.some(curr => Math.hypot(curr.x - reg.x, curr.y - reg.y) < 35)
+    ).length;
 
-    // Reset automático ao retirar os dardos (não exige 0 absoluto caso fique 1 pixel residual de sombra)
-    if (!forceManual && currentTurnDarts.length >= 3 && currentTipsOnBoard.length === 0) {
+    if (currentTurnDarts.length >= 3) {
+      lastDiagnostic = `Retire os dardos do alvo (restam: ${remainingRegisteredDarts})`;
+      updateCameraStatusText(lastDiagnostic, 'busy');
+    } else {
+      lastDiagnostic = `Ativo • Dardos no alvo: ${currentTipsOnBoard.length} (Sens: ${val})`;
+      updateCameraStatusText(lastDiagnostic, 'ready');
+    }
+
+    // Se você retirou os dardos (nenhum dardo registrado permanece no local), reseta o turno e recalibra o fundo!
+    if (!forceManual && currentTurnDarts.length > 0 && remainingRegisteredDarts === 0 && currentTipsOnBoard.length <= 1) {
       emptyCycleCount++;
       stableCycleCount = 0;
       if (emptyCycleCount >= 2) {
@@ -1328,8 +1323,6 @@ function runDartDetectionCycle(forceManual = false) {
         captureEmptyBoardReference();
         nextTurn();
         renderWarpedBoardCanvas2D();
-      } else {
-        updateCameraStatusText('Alvo vazio detectado • confirmando...', 'busy');
       }
       return;
     } else {
@@ -1343,10 +1336,10 @@ function runDartDetectionCycle(forceManual = false) {
 
       if (brandNewTip) {
         if (forceManual) {
-          stableCycleCount = 3;
+          stableCycleCount = 2;
         } else if (
           lastCandidateTip &&
-          Math.hypot(lastCandidateTip.x - brandNewTip.x, lastCandidateTip.y - brandNewTip.y) <= 18
+          Math.hypot(lastCandidateTip.x - brandNewTip.x, lastCandidateTip.y - brandNewTip.y) <= 15
         ) {
           stableCycleCount++;
         } else {
@@ -1354,8 +1347,7 @@ function runDartDetectionCycle(forceManual = false) {
           stableCycleCount = 1;
         }
 
-        // Confirma em 3 frames estáveis (~540ms), evitando registrar ruído isolado.
-        if (stableCycleCount >= 3) {
+        if (stableCycleCount >= 2) {
           stableCycleCount = 0;
           lastCandidateTip = null;
 
