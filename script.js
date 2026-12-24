@@ -1023,7 +1023,7 @@ async function runYoloFrame() {
 
     const results = await yoloSession.run(feeds);
     const outTensor = results[yoloSession.outputNames.at(0)];
-    const allDetections = parseYoloAllDetections(outTensor.data, outTensor.dims, sx, sy, size, 0.25);
+    const allDetections = parseYoloAllDetections(outTensor.data, outTensor.dims, sx, sy, size, 0.18);
 
     processAiDetections(allDetections);
   } catch (e) {
