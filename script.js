@@ -983,7 +983,7 @@ function scheduleNextYoloFrame() {
   setTimeout(async () => {
     await runYoloFrame();
     scheduleNextYoloFrame();
-  }, 600);
+  }, 1800); // 1.8s entre inferências: câmera 100% lisa sem engasgos
 }
 
 function updateCameraStatusText(msg, type) {
@@ -1097,23 +1097,33 @@ function processAiDetections(det) {
     foundCount = 4;
   }
 
-  if (!aiCalibratedLocked) {
-    if (foundCount === 4 && cvReady) {
-      points = [
-        { x: c[0].x, y: c[0].y },
-        { x: c[1].x, y: c[1].y },
-        { x: c[2].x, y: c[2].y },
-        { x: c[3].x, y: c[3].y }
-      ];
+    if (!aiCalibratedLocked) {
+    // Desenha os pontos parciais que a IA já encontrou (para você visualizar)
+    if (calCandidates.length > 0 && calCandidates.length < 4) {
+      points = calCandidates.map(p => ({ x: p.x, y: p.y }));
+    }
+
+    if (calCandidates.length === 4 && cvReady) {
+      const cx = calCandidates.reduce((s, p) => s + p.x, 0) / 4;
+      const cy = calCandidates.reduce((s, p) => s + p.y, 0) / 4;
+
+      const sortedByAngle = calCandidates.map(p => {
+        let ang = Math.atan2(p.y - cy, p.x - cx) * (180 / Math.PI) + 90;
+        if (ang < 0) ang += 360;
+        return { x: p.x, y: p.y, ang };
+      }).sort((a, b) => a.ang - b.ang);
+
+      points = sortedByAngle.map(p => ({ x: p.x, y: p.y }));
       computeHomography();
       aiCalibratedLocked = true;
       btnBase.disabled = false;
       updateCameraStatusText('IA: Alvo calibrado! Pode lançar.', 'ready');
     } else {
-      updateCameraStatusText(`IA buscando alvo (${foundCount}/4 pontos vistos)...`, 'busy');
+      updateCameraStatusText(`IA: ${calCandidates.length}/4 pts (Deixe o alvo inteiro visível)`, 'busy');
       return;
     }
   }
+
 
   if (!perspectiveMatrix || !cvReady) return;
 
