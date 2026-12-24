@@ -36,7 +36,7 @@ let lastAiDiagnostic = 'Carregando modelo best.onnx...';
 const calibCanvas = document.createElement('canvas');
 const calibCtx = calibCanvas.getContext('2d', { willReadFrequently: true });
 
-// Canvas de referência do fundo limpo (opcional como reforço)
+// Canvas de referência do fundo limpo
 const emptyBoardCanvas = document.createElement('canvas');
 emptyBoardCanvas.width = 500;
 emptyBoardCanvas.height = 500;
@@ -49,7 +49,7 @@ currBoardCanvas.width = 500;
 currBoardCanvas.height = 500;
 const currBoardCtx = currBoardCanvas.getContext('2d', { willReadFrequently: true });
 
-const CALIB_STORAGE_KEY = 'darts_calibration_points_v17';
+const CALIB_STORAGE_KEY = 'darts_calibration_points_v18';
 
 // =========================================================
 // BOTÃO DESFAZER PONTO DE CALIBRAÇÃO
@@ -193,7 +193,7 @@ function setMobileCanvasView(view) {
 
 window.addEventListener('DOMContentLoaded', () => {
   try {
-    ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8', 'v9', 'v10', 'v11', 'v12', 'v13', 'v14', 'v15', 'v16'].forEach(v => {
+    ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7', 'v8', 'v9', 'v10', 'v11', 'v12', 'v13', 'v14', 'v15', 'v16', 'v17'].forEach(v => {
       localStorage.removeItem('darts_calibration_points_' + v);
     });
   } catch (e) {}
@@ -479,18 +479,60 @@ function drawTexturedTriangle(ctx, img, s0, s1, s2, d0, d1, d2) {
 }
 
 // =========================================================
-// AUTO-CALIBRAÇÃO SEM DEFORMAR (ELIPSE REGULAR ALINHADA)
+// RETÂNGULO VISÍVEL DO CANVAS (CORRIGE OBJECT-FIT: COVER NO DESKTOP E MOBILE)
+// =========================================================
+
+function getVisibleCanvasBounds() {
+  const rect = canvasCam.getBoundingClientRect();
+  if (!rect.width || !rect.height || !canvasCam.width || !canvasCam.height) {
+    return { minX: 0, maxX: canvasCam.width, minY: 0, maxY: canvasCam.height };
+  }
+
+  const videoRatio = canvasCam.width / canvasCam.height;
+  const boxRatio = rect.width / rect.height;
+
+  let renderWidth = rect.width;
+  let renderHeight = rect.height;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  if (videoRatio > boxRatio) {
+    renderWidth = rect.height * videoRatio;
+    offsetX = (renderWidth - rect.width) / 2;
+  } else {
+    renderHeight = rect.width / videoRatio;
+    offsetY = (renderHeight - rect.height) / 2;
+  }
+
+  const scaleX = canvasCam.width / renderWidth;
+  const scaleY = canvasCam.height / renderHeight;
+
+  return {
+    minX: offsetX * scaleX,
+    maxX: (offsetX + rect.width) * scaleX,
+    minY: offsetY * scaleY,
+    maxY: (offsetY + rect.height) * scaleY
+  };
+}
+
+// =========================================================
+// AUTO-CALIBRAÇÃO SEM DEFORMAR E SEMPRE DENTRO DA ÁREA VISÍVEL
 // =========================================================
 
 function isRedOrGreenRingPixel(r, g, b) {
-  const isRed = r > 95 && r > g * 1.45 && r > b * 1.45;
-  const isGreen = g > 80 && g > r * 1.25 && g > b * 1.25;
+  const isRed = r > 105 && r > g * 1.55 && r > b * 1.55;
+  const isGreen = g > 90 && g > r * 1.35 && g > b * 1.35;
   return isRed || isGreen;
 }
 
 function tryAutoCalibrateDoubleRing() {
   if (points.length > 0 || canvasCam.width === 0 || canvasCam.height === 0) return;
   if (autoDetectToggle && !autoDetectToggle.checked) return;
+
+  const vis = getVisibleCanvasBounds();
+  const visW = vis.maxX - vis.minX;
+  const visH = vis.maxY - vis.minY;
+  if (visW <= 0 || visH <= 0) return;
 
   const w = 180;
   const scale = canvasCam.width / w;
@@ -501,9 +543,15 @@ function tryAutoCalibrateDoubleRing() {
 
   const img = calibCtx.getImageData(0, 0, w, h).data;
 
+  // Analisa apenas a região visível na tela (sem pegar partes cortadas nas laterais)
+  const startX = Math.max(4, Math.floor((vis.minX + visW * 0.05) / scale));
+  const endX = Math.min(w - 4, Math.ceil((vis.maxX - visW * 0.05) / scale));
+  const startY = Math.max(4, Math.floor((vis.minY + visH * 0.05) / scale));
+  const endY = Math.min(h - 4, Math.ceil((vis.maxY - visH * 0.05) / scale));
+
   let minX = w, maxX = 0, minY = h, maxY = 0, ringCount = 0;
-  for (let y = 6; y < h - 6; y += 2) {
-    for (let x = 6; x < w - 6; x += 2) {
+  for (let y = startY; y < endY; y += 2) {
+    for (let x = startX; x < endX; x += 2) {
       const idx = (y * w + x) * 4;
       if (isRedOrGreenRingPixel(img[idx], img[idx + 1], img[idx + 2])) {
         if (x < minX) minX = x;
@@ -515,23 +563,41 @@ function tryAutoCalibrateDoubleRing() {
     }
   }
 
-  if (ringCount < 45) return;
+  // Margem interna segura (18px) para que os 4 pontos NUNCA abram fora ou cortados nas bordas
+  const pad = 18;
+  const safeMinX = vis.minX + pad;
+  const safeMaxX = vis.maxX - pad;
+  const safeMinY = vis.minY + pad;
+  const safeMaxY = vis.maxY - pad;
 
   const spanX = maxX - minX;
   const spanY = maxY - minY;
-  if (spanX < w * 0.35 || spanY < h * 0.35) return;
 
-  const cx = ((minX + maxX) / 2) * scale;
-  const cy = ((minY + maxY) / 2) * scale;
-  const rx = (spanX / 2) * scale;
-  const ry = (spanY / 2) * scale;
+  if (ringCount >= 40 && spanX >= (endX - startX) * 0.35 && spanY >= (endY - startY) * 0.35) {
+    const cx = ((minX + maxX) / 2) * scale;
+    const cy = ((minY + maxY) / 2) * scale;
+    const rx = (spanX / 2) * scale;
+    const ry = (spanY / 2) * scale;
 
-  points = [
-    { x: cx, y: cy - ry },
-    { x: cx + rx, y: cy },
-    { x: cx, y: cy + ry },
-    { x: cx - rx, y: cy }
-  ];
+    points = [
+      { x: Math.max(safeMinX, Math.min(safeMaxX, cx)), y: Math.max(safeMinY, Math.min(safeMaxY, cy - ry)) },
+      { x: Math.max(safeMinX, Math.min(safeMaxX, cx + rx)), y: Math.max(safeMinY, Math.min(safeMaxY, cy)) },
+      { x: Math.max(safeMinX, Math.min(safeMaxX, cx)), y: Math.max(safeMinY, Math.min(safeMaxY, cy + ry)) },
+      { x: Math.max(safeMinX, Math.min(safeMaxX, cx - rx)), y: Math.max(safeMinY, Math.min(safeMaxY, cy)) }
+    ];
+  } else {
+    // Fallback limpo: abre centralizado bem dentro da tela visível para você arrastar fácil
+    const cx = (vis.minX + vis.maxX) / 2;
+    const cy = (vis.minY + vis.maxY) / 2;
+    const r = Math.min(visW, visH) * 0.36;
+
+    points = [
+      { x: cx, y: cy - r },
+      { x: cx + r, y: cy },
+      { x: cx, y: cy + r },
+      { x: cx - r, y: cy }
+    ];
+  }
 
   computeHomographyPureJS();
   if (btnBase) btnBase.disabled = false;
@@ -542,7 +608,7 @@ function tryAutoCalibrateDoubleRing() {
 }
 
 // =========================================================
-// TOQUE E ARRASTO NAS BOLINHAS (SEM TRAVAR NO PONTO 3)
+// TOQUE E ARRASTO NAS BOLINHAS (LIVRE EM TODAS AS 4 BORDAS)
 // =========================================================
 
 let draggingPointIndex = -1;
@@ -569,8 +635,8 @@ function getCanvasCoordinates(e) {
   }
 
   return {
-    x: Math.max(0, Math.min(canvasCam.width, (e.clientX - rect.left + offsetX) * (canvasCam.width / renderWidth))),
-    y: Math.max(0, Math.min(canvasCam.height, (e.clientY - rect.top + offsetY) * (canvasCam.height / renderHeight)))
+    x: (e.clientX - rect.left + offsetX) * (canvasCam.width / renderWidth),
+    y: (e.clientY - rect.top + offsetY) * (canvasCam.height / renderHeight)
   };
 }
 
@@ -584,14 +650,17 @@ canvasCam.addEventListener('pointerdown', (e) => {
     const pt = points[i];
     if (Math.hypot(pos.x - pt.x, pos.y - pt.y) < 55) {
       draggingPointIndex = i;
-      // No celular (toque), sobe 22px para o dedo não tampar; no mouse (notebook), fica exato na ponta da seta!
       dragOffsetY = e.pointerType === 'touch' ? 22 : 0;
       return;
     }
   }
 
   if (points.length < 4) {
-    points.push(pos);
+    const vis = getVisibleCanvasBounds();
+    points.push({
+      x: Math.max(vis.minX, Math.min(vis.maxX, pos.x)),
+      y: Math.max(vis.minY, Math.min(vis.maxY, pos.y))
+    });
     updateUndoPointButton();
     if (points.length === 4) {
       computeHomographyPureJS();
@@ -603,14 +672,17 @@ canvasCam.addEventListener('pointerdown', (e) => {
   }
 });
 
-canvasCam.addEventListener('pointermove', (e) => {
+// Arrasto vinculado a window para que o Ponto 3 desça até a borda inferior mesmo se o mouse sair um pouco do quadro
+window.addEventListener('pointermove', (e) => {
   if (draggingPointIndex === -1) return;
-  e.preventDefault();
   const pos = getCanvasCoordinates(e);
+  const vis = getVisibleCanvasBounds();
+
   points[draggingPointIndex] = {
-    x: Math.max(0, Math.min(canvasCam.width, pos.x)),
-    y: Math.max(0, Math.min(canvasCam.height, pos.y - dragOffsetY))
+    x: Math.max(vis.minX, Math.min(vis.maxX, pos.x)),
+    y: Math.max(vis.minY, Math.min(vis.maxY, pos.y - dragOffsetY))
   };
+
   if (points.length === 4) {
     computeHomographyPureJS();
   }
