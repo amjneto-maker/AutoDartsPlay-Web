@@ -949,7 +949,7 @@ async function initYoloModel() {
   if (typeof ort === 'undefined') return;
   try {
     updateCameraStatusText('Carregando IA (best.onnx)...', 'busy');
-    ort.env.wasm.wasmPaths = 'https://jsdelivr.net';
+    ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/';
     yoloSession = await ort.InferenceSession.create('./best.onnx', {
       executionProviders: ['wasm']
     });
