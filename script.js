@@ -22,6 +22,32 @@ let loopStarted = false;
 let points = [];
 let perspectiveMatrix = null;
 
+let cameraZoom = 1.0;
+
+async function setCameraZoom(val) {
+  cameraZoom = parseFloat(val);
+  const label = document.getElementById('zoomLabel');
+  if (label) label.textContent = cameraZoom.toFixed(1) + 'x';
+
+  // Tenta aplicar zoom nativo da lente do celular (hardware) se suportado
+  if (video && video.srcObject) {
+    const track = video.srcObject.getVideoTracks().at(0);
+    if (track && track.getCapabilities) {
+      const caps = track.getCapabilities();
+      if (caps.zoom) {
+        const clamped = Math.min(caps.zoom.max, Math.max(caps.zoom.min, cameraZoom));
+        try {
+          await track.applyConstraints({ advanced: [{ zoom: clamped }] });
+          // Se o hardware aplicou o zoom óptico real, mantemos o recorte digital em 1.0
+          cameraZoom = 1.0;
+          return;
+        } catch (e) {}
+      }
+    }
+  }
+}
+
+
 // Matrizes de visão computacional
 let latestCleanWarp = null;
 let cleanBoardMat = null;
