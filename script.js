@@ -23,7 +23,7 @@ let points = [];
 let perspectiveMatrix = null;
 let cameraZoom = 1.0;
 
-// Variáveis da IA (YOLOv8n-pose / Detection 416x416 - 100% JS puro sem OpenCV)
+// Variáveis da IA (YOLOv8n-pose / Detection 416x416)
 let yoloSession = null;
 let yoloRunning = false;
 let yoloStableCount = 0;
@@ -31,14 +31,10 @@ let lastCandidateTip = null;
 let emptyBoardFrames = 0;
 let lastAiDiagnostic = 'IA Pronta! Marque os 4 pontos da borda...';
 
-// Canvas reduzido (160px) para auto-calibração 100% JavaScript puro
-const calibCanvas = document.createElement('canvas');
-const calibCtx = calibCanvas.getContext('2d', { willReadFrequently: true });
-
-const CALIB_STORAGE_KEY = 'darts_calibration_points_v6';
+const CALIB_STORAGE_KEY = 'darts_calibration_points_v7';
 
 // =========================================================
-// BOTÃO DESFAZER PONTO DE CALIBRAÇÃO (CRIADO AUTOMATICAMENTE)
+// BOTÃO DESFAZER PONTO DE CALIBRAÇÃO
 // =========================================================
 let btnUndoPoint = null;
 
@@ -179,7 +175,7 @@ function setMobileCanvasView(view) {
 
 window.addEventListener('DOMContentLoaded', () => {
   try {
-    ['v1', 'v2', 'v3', 'v4', 'v5'].forEach(v => {
+    ['v1', 'v2', 'v3', 'v4', 'v5', 'v6'].forEach(v => {
       localStorage.removeItem('darts_calibration_points_' + v);
     });
   } catch (e) {}
@@ -193,7 +189,6 @@ window.addEventListener('DOMContentLoaded', () => {
   initYoloModel();
 });
 
-// Mantém compatibilidade com onload="onOpenCvReady()" no HTML sem alocar memória nativa
 function onOpenCvReady() {
   cvReady = true;
 }
@@ -286,7 +281,7 @@ function attachStream(stream) {
 }
 
 // =========================================================
-// HOMOGRAFIA 100% JAVASCRIPT PURO (ZERO VAZAMENTO DE MEMÓRIA)
+// HOMOGRAFIA 100% JAVASCRIPT PURO
 // =========================================================
 
 let homographyH = null;
@@ -434,7 +429,7 @@ function drawTexturedTriangle(ctx, img, s0, s1, s2, d0, d1, d2) {
 }
 
 // =========================================================
-// TOQUE E ARRASTO LEVE NAS BOLINHAS
+// TOQUE E ARRASTO NAS BOLINHAS (SEM COLOCAR PONTOS SOZINHO)
 // =========================================================
 
 let draggingPointIndex = -1;
@@ -514,83 +509,6 @@ function finishDraggingPoint() {
 window.addEventListener('pointerup', finishDraggingPoint);
 window.addEventListener('pointercancel', finishDraggingPoint);
 
-// Auto-calibração roda apenas 1 vez ao abrir (se não houver calibração salva)
-let initialAutoCalibTried = false;
-
-function tryAutoCalibratePureJS() {
-  if (initialAutoCalibTried || points.length > 0 || canvasCam.width === 0 || canvasCam.height === 0) return;
-  initialAutoCalibTried = true;
-
-  const w = 160;
-  const scale = canvasCam.width / w;
-  const h = Math.round(canvasCam.height / scale);
-  calibCanvas.width = w;
-  calibCanvas.height = h;
-  calibCtx.drawImage(canvasCam, 0, 0, w, h);
-
-  const img = calibCtx.getImageData(0, 0, w, h).data;
-  const cx = w / 2;
-  const cy = h / 2;
-
-  const minR = Math.min(w, h) * 0.22;
-  const maxR = Math.min(w, h) * 0.48;
-  let bestR = 0;
-  let bestEdgeScore = 0;
-
-  for (let r = minR; r <= maxR; r += 2) {
-    let diffSum = 0;
-    let samples = 0;
-    for (let deg = 0; deg < 360; deg += 10) {
-      const rad = (deg * Math.PI) / 180;
-      const cosA = Math.cos(rad);
-      const sinA = Math.sin(rad);
-
-      const xIn = Math.round(cx + cosA * (r - 4));
-      const yIn = Math.round(cy + sinA * (r - 4));
-      const xOut = Math.round(cx + cosA * (r + 4));
-      const yOut = Math.round(cy + sinA * (r + 4));
-
-      if (xOut >= 0 && xOut < w && yOut >= 0 && yOut < h && xIn >= 0 && xIn < w && yIn >= 0 && yIn < h) {
-        const idxIn = (yIn * w + xIn) * 4;
-        const idxOut = (yOut * w + xOut) * 4;
-        const lumIn = img[idxIn] * 0.3 + img[idxIn + 1] * 0.59 + img[idxIn + 2] * 0.11;
-        const lumOut = img[idxOut] * 0.3 + img[idxOut + 1] * 0.59 + img[idxOut + 2] * 0.11;
-        diffSum += Math.abs(lumIn - lumOut);
-        samples++;
-      }
-    }
-
-    if (samples > 20) {
-      const avgEdge = diffSum / samples;
-      if (avgEdge > bestEdgeScore) {
-        bestEdgeScore = avgEdge;
-        bestR = r;
-      }
-    }
-  }
-
-  if (bestEdgeScore > 34 && bestR > 0) {
-    const realCx = cx * scale;
-    const realCy = cy * scale;
-    const realR = bestR * scale * 0.80;
-
-    points = [
-      { x: realCx, y: realCy - realR },
-      { x: realCx + realR, y: realCy },
-      { x: realCx, y: realCy + realR },
-      { x: realCx - realR, y: realCy }
-    ];
-
-    computeHomographyPureJS();
-    if (btnBase) btnBase.disabled = false;
-    if (btnDetect) btnDetect.disabled = false;
-    updateUndoPointButton();
-    saveCalibrationToStorage();
-    lastAiDiagnostic = 'Alvo pré-calibrado! Arraste os pontos se precisar ajustar.';
-    updateCameraStatus();
-  }
-}
-
 let frameSkip = 0;
 
 function processLoop() {
@@ -646,11 +564,7 @@ function processLoop() {
 
   frameSkip++;
 
-  if (!initialAutoCalibTried && points.length === 0 && video.readyState >= 2 && frameSkip === 30) {
-    tryAutoCalibratePureJS();
-  }
-
-  if (homographyH && points.length === 4 && video.readyState >= 2 && frameSkip % 8 === 0) {
+  if (homographyH && points.length === 4 && video.readyState >= 2 && frameSkip % 10 === 0) {
     renderWarpedBoardCanvas2D();
   }
 
@@ -1058,7 +972,6 @@ async function initYoloModel() {
     lastAiDiagnostic = 'Carregando IA Pose (416x416)...';
     updateCameraStatusText(lastAiDiagnostic, 'busy');
 
-    // Desativa proxy worker e threads extras que multiplicam o uso de RAM no Android Chrome
     ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/';
     ort.env.wasm.numThreads = 1;
     ort.env.wasm.proxy = false;
@@ -1163,7 +1076,7 @@ async function runYoloFrame(forceManual = false) {
 
     const results = await yoloSession.run(feeds);
     const outTensor = results[yoloSession.outputNames[0]];
-    const tipDetections = parseYoloPoseTips(outTensor.data, outTensor.dims, sx, sy, size, 0.40);
+    const tipDetections = parseYoloPoseTips(outTensor.data, outTensor.dims, sx, sy, size, 0.25);
 
     if (outTensor.dispose) outTensor.dispose();
     if (inputTensor.dispose) inputTensor.dispose();
@@ -1253,7 +1166,7 @@ function processPoseDetections(tipCandidates, forceManual = false) {
 
       if (forceManual) {
         yoloStableCount = 2;
-      } else if (lastCandidateTip && Math.hypot(lastCandidateTip.x - topTip.x, lastCandidateTip.y - topTip.y) <= 10) {
+      } else if (lastCandidateTip && Math.hypot(lastCandidateTip.x - topTip.x, lastCandidateTip.y - topTip.y) <= 12) {
         yoloStableCount++;
       } else {
         lastCandidateTip = { x: topTip.x, y: topTip.y };
