@@ -1123,21 +1123,21 @@ function processAiDetections(all) {
     const p3 = cornerMemory[c3Id];
     const p4 = cornerMemory[c4Id];
 
-    const minBoardSpan = Math.min(canvasCam.width, canvasCam.height) * 0.32;
+        const minBoardSpan = Math.min(canvasCam.width, canvasCam.height) * 0.20;
 
     let f1 = p1 ? { x: p1.x, y: p1.y } : null;
     let f2 = p2 ? { x: p2.x, y: p2.y } : null;
     let f3 = p3 ? { x: p3.x, y: p3.y } : null;
     let f4 = p4 ? { x: p4.x, y: p4.y } : null;
 
-    // Completa o 4º canto por simetria se já tiver 3 cantos na memória formando a cruz
-    if (f1 && f3 && f4 && !f2 && f1.y < f3.y && Math.hypot(f1.x - f3.x, f1.y - f3.y) > minBoardSpan) {
+    // Completa o 4º canto por simetria se já tiver 3 cantos na memória
+    if (f1 && f3 && f4 && !f2 && f1.y < f3.y) {
       f2 = { x: f1.x + f3.x - f4.x, y: f1.y + f3.y - f4.y };
-    } else if (f1 && f3 && f2 && !f4 && f1.y < f3.y && Math.hypot(f1.x - f3.x, f1.y - f3.y) > minBoardSpan) {
+    } else if (f1 && f3 && f2 && !f4 && f1.y < f3.y) {
       f4 = { x: f1.x + f3.x - f2.x, y: f1.y + f3.y - f2.y };
-    } else if (f2 && f4 && f1 && !f3 && f4.x < f2.x && Math.hypot(f2.x - f4.x, f2.y - f4.y) > minBoardSpan) {
+    } else if (f2 && f4 && f1 && !f3 && f4.x < f2.x) {
       f3 = { x: f2.x + f4.x - f1.x, y: f2.y + f4.y - f1.y };
-    } else if (f2 && f4 && f3 && !f1 && f4.x < f2.x && Math.hypot(f2.x - f4.x, f2.y - f4.y) > minBoardSpan) {
+    } else if (f2 && f4 && f3 && !f1 && f4.x < f2.x) {
       f1 = { x: f2.x + f4.x - f3.x, y: f2.y + f4.y - f3.y };
     }
 
@@ -1150,6 +1150,7 @@ function processAiDetections(all) {
         distHorizontal > minBoardSpan &&
         f1.y < f3.y &&
         f4.x < f2.x;
+
 
       if (isValidGeometry) {
         points = new Array(f1, f2, f3, f4);
