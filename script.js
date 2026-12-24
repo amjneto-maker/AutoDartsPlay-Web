@@ -983,110 +983,162 @@ dup.conf = maxConf;
 return all;
 }
 function processAiDetections(all) {
-if (points.length === 4 && !aiCalibratedLocked) {
-aiCalibratedLocked = true;
-if (cvReady) computeHomography();
-if (btnBase) btnBase.disabled = false;
+  if (points.length === 4 && !aiCalibratedLocked) {
+    aiCalibratedLocked = true;
+    if (cvReady) computeHomography();
+    if (btnBase) btnBase.disabled = false;
+  }
+
+  const c1Id = 1;
+  const c2Id = 2;
+  const c3Id = 3;
+  const c4Id = 4;
+  const dartClass = 0;
+
+  if (!aiCalibratedLocked && points.length < 4) {
+    const now = Date.now();
+    const maxAgeMs = 15000;
+
+    [c1Id, c2Id, c3Id, c4Id].forEach(clsId => {
+      const bestNow = all
+        .filter(d => d.cls === clsId && d.conf >= 0.16)
+        .sort((a, b) => b.conf - a.conf)
+        .at(0);
+
+      if (bestNow) {
+        cornerMemory[clsId] = { x: bestNow.x, y: bestNow.y, conf: bestNow.conf, time: now };
+      } else if (cornerMemory[clsId] && (now - cornerMemory[clsId].time) > maxAgeMs) {
+        cornerMemory[clsId] = null;
+      }
+    });
+
+    const p1 = cornerMemory[c1Id];
+    const p2 = cornerMemory[c2Id];
+    const p3 = cornerMemory[c3Id];
+    const p4 = cornerMemory[c4Id];
+
+    let f1 = p1 ? { x: p1.x, y: p1.y } : null;
+    let f2 = p2 ? { x: p2.x, y: p2.y } : null;
+    let f3 = p3 ? { x: p3.x, y: p3.y } : null;
+    let f4 = p4 ? { x: p4.x, y: p4.y } : null;
+
+    if (f1 && f3 && f4 && !f2) {
+      f2 = { x: f1.x + f3.x - f4.x, y: f1.y + f3.y - f4.y };
+    } else if (f1 && f3 && f2 && !f4) {
+      f4 = { x: f1.x + f3.x - f2.x, y: f1.y + f3.y - f2.y };
+    } else if (f2 && f4 && f1 && !f3) {
+      f3 = { x: f2.x + f4.x - f1.x, y: f2.y + f4.y - f1.y };
+    } else if (f2 && f4 && f3 && !f1) {
+      f1 = { x: f2.x + f4.x - f3.x, y: f2.y + f4.y - f3.y };
+    }
+
+    if (f1 && f2 && f3 && f4) {
+      const rawPts = [f1, f2, f3, f4];
+      const cx = rawPts.reduce((acc, p) => acc + p.x, 0) / 4;
+      const cy = rawPts.reduce((acc, p) => acc + p.y, 0) / 4;
+
+      // Ordena automaticamente no sentido horário: Topo, Direita, Baixo, Esquerda
+      const sorted = rawPts
+        .map(p => ({ ...p, angle: Math.atan2(p.y - cy, p.x - cx) }))
+        .sort((a, b) => a.angle - b.angle);
+
+      // Encontra o ponto mais próximo do topo (-PI/2) para iniciar a sequência
+      let topIdx = 0;
+      let minTopDist = Infinity;
+      sorted.forEach((p, idx) => {
+        if (p.y < minTopDist) {
+          minTopDist = p.y;
+          topIdx = idx;
+        }
+      });
+
+      const ordered = [
+        sorted[topIdx],
+        sorted[(topIdx + 1) % 4],
+        sorted[(topIdx + 2) % 4],
+        sorted[(topIdx + 3) % 4]
+      ];
+
+      const span1 = Math.hypot(ordered[2].x - ordered[0].x, ordered[2].y - ordered[0].y);
+      const span2 = Math.hypot(ordered[1].x - ordered[3].x, ordered[1].y - ordered[3].y);
+      const minSpan = Math.min(canvasCam.width, canvasCam.height) * 0.12;
+
+      if (span1 >= minSpan && span2 >= minSpan) {
+        points = ordered.map(p => ({ x: p.x, y: p.y }));
+        aiCalibratedLocked = true;
+        if (btnBase) btnBase.disabled = false;
+        if (cvReady) computeHomography();
+        lastAiDiagnostic = 'IA: Alvo calibrado e travado!';
+        updateCameraStatusText(lastAiDiagnostic, 'ready');
+      } else {
+        // Descarta apenas o ponto mais antigo em vez de apagar tudo
+        let oldestId = null;
+        let oldestTime = Infinity;
+        [c1Id, c2Id, c3Id, c4Id].forEach(id => {
+          if (cornerMemory[id] && cornerMemory[id].time < oldestTime) {
+            oldestTime = cornerMemory[id].time;
+            oldestId = id;
+          }
+        });
+        if (oldestId !== null) cornerMemory[oldestId] = null;
+        lastAiDiagnostic = 'IA: Ajustando enquadramento do alvo...';
+        updateCameraStatusText(lastAiDiagnostic, 'busy');
+        return;
+      }
+    } else {
+      const memList = [];
+      if (p1) memList.push(`c1(${Math.round(p1.conf * 100)}%)`);
+      if (p2) memList.push(`c2(${Math.round(p2.conf * 100)}%)`);
+      if (p3) memList.push(`c3(${Math.round(p3.conf * 100)}%)`);
+      if (p4) memList.push(`c4(${Math.round(p4.conf * 100)}%)`);
+
+      lastAiDiagnostic = `IA calibrando (${memList.length}/4): ${memList.join(', ') || 'aponte para o alvo'}`;
+      updateCameraStatusText(lastAiDiagnostic, 'busy');
+      return;
+    }
+  }
+
+  if (!perspectiveMatrix || !cvReady) return;
+
+  const dartCandidates = all.filter(d => d.cls === dartClass && d.conf >= 0.35);
+  lastAiDiagnostic = `IA Ativa • Dardos vistos: ${dartCandidates.length}`;
+  updateCameraStatusText(lastAiDiagnostic, 'ready');
+
+  if (dartCandidates.length === 0 && currentTurnDarts.length > 0) {
+    yoloStableCount++;
+    if (yoloStableCount >= 2) {
+      yoloStableCount = 0;
+      nextTurn();
+    }
+    return;
+  }
+
+  if (dartCandidates.length > currentTurnDarts.length && currentTurnDarts.length < 3) {
+    const unmatched = dartCandidates.filter(cand =>
+      !registeredCamTips.some(reg => Math.hypot(reg.x - cand.x, reg.y - cand.y) < 28)
+    );
+
+    if (unmatched.length > 0) {
+      yoloStableCount++;
+      if (yoloStableCount >= 2) {
+        yoloStableCount = 0;
+        const newTipCam = unmatched.sort((a, b) => b.conf - a.conf).at(0);
+        const warpedPt = transformPointWithHomography(newTipCam.x, newTipCam.y);
+
+        if (warpedPt) {
+          registeredCamTips.push({ x: newTipCam.x, y: newTipCam.y });
+          const result = calculateDartScore(warpedPt.x, warpedPt.y);
+          registerThrow(result);
+          detectedTips.push(warpedPt);
+          setMobileCanvasView('warp');
+        }
+      }
+    }
+  } else {
+    yoloStableCount = 0;
+  }
 }
-const c1Id = 1;
-const c2Id = 2;
-const c3Id = 3;
-const c4Id = 4;
-const dartClass = 0;
-if (!aiCalibratedLocked && points.length < 4) {
-const now = Date.now();
-const maxAgeMs = 15000;
-[c1Id, c2Id, c3Id, c4Id].forEach(clsId => {
-const bestNow = all
-.filter(d => d.cls === clsId && d.conf >= 0.16)
-.sort((a, b) => b.conf - a.conf)[0];
-if (bestNow) {
-cornerMemory[clsId] = { x: bestNow.x, y: bestNow.y, conf: bestNow.conf, time: now };
-} else if (cornerMemory[clsId] && (now - cornerMemory[clsId].time) > maxAgeMs) {
-cornerMemory[clsId] = null;
-}
-});
-const p1 = cornerMemory[c1Id];
-const p2 = cornerMemory[c2Id];
-const p3 = cornerMemory[c3Id];
-const p4 = cornerMemory[c4Id];
-let f1 = p1 ? { x: p1.x, y: p1.y } : null;
-let f2 = p2 ? { x: p2.x, y: p2.y } : null;
-let f3 = p3 ? { x: p3.x, y: p3.y } : null;
-let f4 = p4 ? { x: p4.x, y: p4.y } : null;
-if (f1 && f3 && f4 && !f2) {
-f2 = { x: f1.x + f3.x - f4.x, y: f1.y + f3.y - f4.y };
-} else if (f1 && f3 && f2 && !f4) {
-f4 = { x: f1.x + f3.x - f2.x, y: f1.y + f3.y - f2.y };
-} else if (f2 && f4 && f1 && !f3) {
-f3 = { x: f2.x + f4.x - f1.x, y: f2.y + f4.y - f1.y };
-} else if (f2 && f4 && f3 && !f1) {
-f1 = { x: f2.x + f4.x - f3.x, y: f2.y + f4.y - f3.y };
-}
-if (f1 && f2 && f3 && f4) {
-const minBoardSpan = Math.min(canvasCam.width, canvasCam.height) * 0.18;
-const spanV = Math.hypot(f3.x - f1.x, f3.y - f1.y);
-const spanH = Math.hypot(f2.x - f4.x, f2.y - f4.y);
-const isValidGeometry = f1.y < f3.y && f4.x < f2.x && spanV >= minBoardSpan && spanH >= minBoardSpan;
-if (isValidGeometry) {
-points = [f1, f2, f3, f4];
-aiCalibratedLocked = true;
-if (btnBase) btnBase.disabled = false;
-if (cvReady) computeHomography();
-lastAiDiagnostic = 'IA: Alvo calibrado e travado!';
-updateCameraStatusText(lastAiDiagnostic, 'ready');
-} else {
-cornerMemory = { 1: null, 2: null, 3: null, 4: null };
-lastAiDiagnostic = 'IA: Realinhando pontos do alvo...';
-updateCameraStatusText(lastAiDiagnostic, 'busy');
-return;
-}
-} else {
-const memList = [];
-if (p1) memList.push(c1(${Math.round(p1.conf * 100)}%));
-if (p2) memList.push(c2(${Math.round(p2.conf * 100)}%));
-if (p3) memList.push(c3(${Math.round(p3.conf * 100)}%));
-if (p4) memList.push(c4(${Math.round(p4.conf * 100)}%));
-lastAiDiagnostic = IA calibrando (${memList.length}/4): ${memList.join(', ') || 'aponte para o alvo'};
-updateCameraStatusText(lastAiDiagnostic, 'busy');
-return;
-}
-}
-if (!perspectiveMatrix || !cvReady) return;
-const dartCandidates = all.filter(d => d.cls === dartClass && d.conf >= 0.35);
-lastAiDiagnostic = IA Ativa • Dardos vistos: ${dartCandidates.length};
-updateCameraStatusText(lastAiDiagnostic, 'ready');
-if (dartCandidates.length === 0 && currentTurnDarts.length > 0) {
-yoloStableCount++;
-if (yoloStableCount >= 2) {
-yoloStableCount = 0;
-nextTurn();
-}
-return;
-}
-if (dartCandidates.length > currentTurnDarts.length && currentTurnDarts.length < 3) {
-const unmatched = dartCandidates.filter(cand =>
-!registeredCamTips.some(reg => Math.hypot(reg.x - cand.x, reg.y - cand.y) < 28)
-);
-if (unmatched.length > 0) {
-yoloStableCount++;
-if (yoloStableCount >= 2) {
-yoloStableCount = 0;
-const newTipCam = unmatched.sort((a, b) => b.conf - a.conf)[0];
-const warpedPt = transformPointWithHomography(newTipCam.x, newTipCam.y);
-if (warpedPt) {
-registeredCamTips.push({ x: newTipCam.x, y: newTipCam.y });
-const result = calculateDartScore(warpedPt.x, warpedPt.y);
-registerThrow(result);
-detectedTips.push(warpedPt);
-setMobileCanvasView('warp');
-}
-}
-}
-} else {
-yoloStableCount = 0;
-}
-}
+
 function transformPointWithHomography(x, y) {
 if (!perspectiveMatrix) return null;
 let srcPt = cv.matFromArray(1, 1, cv.CV_32FC2, [x, y]);
