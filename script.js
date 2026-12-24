@@ -81,7 +81,8 @@ let historyStack = [];
 
 const WARP_SIZE = 500;
 const CENTER = WARP_SIZE / 2;
-const BOARD_RADIUS = 220;
+// BOARD_RADIUS reduzido de 220 para 178 para exibir toda a borda preta externa (números) no quadro calibrado
+const BOARD_RADIUS = 178;
 
 const SECTORS = [
   20, 1, 18, 4, 13, 6, 10, 15, 2, 17,
@@ -346,7 +347,6 @@ function processLoop() {
     computeHomography();
   }
 
-  // Roda o OpenCV a cada 3 frames (~20 FPS) para resposta rápida sem pesar no celular
   frameSkip++;
   if (cvReady && perspectiveMatrix && video.readyState >= 2 && frameSkip % 3 === 0) {
     let src = cv.imread(canvasCam);
@@ -366,7 +366,8 @@ function processLoop() {
     cv.imshow('canvasWarp', dst);
     drawOverlayGrid();
 
-    if (baseGrayMat && autoDetectToggle && autoDetectToggle.checked) {
+    // OpenCV roda apenas como backup se a IA não estiver carregada, evitando marcar a pena do dardo em vez da ponta
+    if (!yoloSession && baseGrayMat && autoDetectToggle && autoDetectToggle.checked) {
       runAutoDetection(latestCleanWarp);
     }
 
@@ -378,7 +379,7 @@ function processLoop() {
 }
 
 function drawOverlayGrid() {
-  ctxWarp.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+  ctxWarp.strokeStyle = 'rgba(56, 189, 248, 0.5)';
   ctxWarp.lineWidth = 1;
   const ratios = [0.037, 0.094, 0.582, 0.629, 0.953, 1.0];
   ratios.forEach(r => {
@@ -408,10 +409,10 @@ function getProcessedGray(rgbaMat) {
   return gray;
 }
 
-// Máscara ampliada para também enxergar dardos que caíram na borda externa (FORA / 0)
+// Máscara cobre até a borda extrema do canvas (245px) para detectar dardos na faixa preta (FORA)
 function applyBoardMask(binaryMat) {
   let mask = cv.Mat.zeros(WARP_SIZE, WARP_SIZE, cv.CV_8UC1);
-  cv.circle(mask, new cv.Point(CENTER, CENTER), BOARD_RADIUS + 28, new cv.Scalar(255), -1);
+  cv.circle(mask, new cv.Point(CENTER, CENTER), 245, new cv.Scalar(255), -1);
   cv.bitwise_and(binaryMat, mask, binaryMat);
   mask.delete();
 }
@@ -512,7 +513,6 @@ function runAutoDetection(currentRgbaMat) {
 
   if (autoState === 'MOVING') {
     stableFrames++;
-    // Estabilização rápida (~0.8s após o impacto)
     if (stableFrames >= 6) {
       autoState = 'IDLE';
       stableFrames = 0;
@@ -1250,7 +1250,7 @@ function processAiDetections(all) {
 
   if (!perspectiveMatrix || !cvReady) return;
 
-  const dartCandidates = all.filter(d => d.cls === dartClass && d.conf >= 0.18);
+  const dartCandidates = all.filter(d => d.cls === dartClass && d.conf >= 0.20);
   const maxDartConf = dartCandidates.length > 0
     ? Math.round(Math.max(...dartCandidates.map(d => d.conf)) * 100)
     : 0;
@@ -1260,10 +1260,9 @@ function processAiDetections(all) {
     : 'IA Ativa • Aguardando lançamento...';
   updateCameraStatusText(lastAiDiagnostic, 'ready');
 
-  // Exige 6 frames vazios seguidos (~2.7s) para não resetar o turno por engano se um dardo cair fora
   if (dartCandidates.length === 0 && currentTurnDarts.length > 0) {
     yoloEmptyFrames++;
-    if (yoloEmptyFrames >= 6) {
+    if (yoloEmptyFrames >= 8) {
       yoloEmptyFrames = 0;
       nextTurn();
     }
@@ -1279,7 +1278,6 @@ function processAiDetections(all) {
 
     if (unmatched.length > 0) {
       yoloStableCount++;
-      // Apenas 1 frame de confirmação para resposta imediata (< 0.5s)
       if (yoloStableCount >= 1) {
         yoloStableCount = 0;
         const newTipCam = unmatched.sort((a, b) => b.conf - a.conf)[0];
