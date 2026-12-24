@@ -133,7 +133,7 @@ function updateCameraStatus() {
     if (points.length === 4) {
       camStatusEl.textContent = 'IA: Alvo calibrado! Pode lançar.';
     } else {
-      camStatusEl.textContent = 'IA Pronta! Aponte para o alvo...';
+      camStatusEl.textContent = lastAiDiagnostic;
     }
     camStatusEl.className = 'status-badge ready';
     return;
