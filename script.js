@@ -23,7 +23,7 @@ let points = [];
 let perspectiveMatrix = null;
 let cameraZoom = 1.0;
 
-// Variáveis da IA (YOLOv8n-pose / Detection 416x416 - 100% JS puro sem OpenCV no loop)
+// Variáveis da IA (YOLOv8n-pose / Detection 416x416 - 100% JS puro sem OpenCV)
 let yoloSession = null;
 let yoloRunning = false;
 let yoloStableCount = 0;
@@ -31,18 +31,55 @@ let lastCandidateTip = null;
 let emptyBoardFrames = 0;
 let lastAiDiagnostic = 'IA Pronta! Marque os 4 pontos da borda...';
 
-// Canvas reduzido (300px) para auto-calibração 100% JavaScript puro (zero OpenCV / zero vazamento de RAM)
+// Canvas reduzido (160px) para auto-calibração 100% JavaScript puro
 const calibCanvas = document.createElement('canvas');
 const calibCtx = calibCanvas.getContext('2d', { willReadFrequently: true });
-let autoCalibCooldown = 0;
 
-// Canvas auxiliar para desenhar a visão calibrada leve em JS/Canvas
-const warpTempCanvas = document.createElement('canvas');
-warpTempCanvas.width = 500;
-warpTempCanvas.height = 500;
-const warpTempCtx = warpTempCanvas.getContext('2d');
+const CALIB_STORAGE_KEY = 'darts_calibration_points_v6';
 
-const CALIB_STORAGE_KEY = 'darts_calibration_points_v5';
+// =========================================================
+// BOTÃO DESFAZER PONTO DE CALIBRAÇÃO (CRIADO AUTOMATICAMENTE)
+// =========================================================
+let btnUndoPoint = null;
+
+function ensureUndoPointButton() {
+  if (btnUndoPoint || !btnReset || !btnReset.parentNode) return;
+  btnUndoPoint = document.createElement('button');
+  btnUndoPoint.type = 'button';
+  btnUndoPoint.id = 'btnUndoPoint';
+  btnUndoPoint.className = btnReset.className;
+  btnUndoPoint.style.backgroundColor = '#f59e0b';
+  btnUndoPoint.style.color = '#111827';
+  btnUndoPoint.style.fontWeight = 'bold';
+  btnUndoPoint.textContent = 'Desfazer Ponto';
+  btnUndoPoint.disabled = points.length === 0;
+
+  btnUndoPoint.addEventListener('click', () => {
+    if (points.length === 0) return;
+    points.pop();
+    homographyH = null;
+    invHomographyH = null;
+    perspectiveMatrix = null;
+    detectedTips = [];
+    registeredCamTips = [];
+    lastCandidateTip = null;
+    yoloStableCount = 0;
+    if (btnBase) btnBase.disabled = points.length < 4;
+    if (btnDetect) btnDetect.disabled = points.length < 4;
+    ctxWarp.clearRect(0, 0, WARP_SIZE, WARP_SIZE);
+    updateUndoPointButton();
+    updateCameraStatus();
+  });
+
+  btnReset.parentNode.insertBefore(btnUndoPoint, btnReset.nextSibling);
+}
+
+function updateUndoPointButton() {
+  if (!btnUndoPoint) ensureUndoPointButton();
+  if (btnUndoPoint) {
+    btnUndoPoint.disabled = points.length === 0;
+  }
+}
 
 function saveCalibrationToStorage() {
   if (points.length === 4) {
@@ -63,7 +100,9 @@ function loadCalibrationFromStorage() {
     if (saved && Array.isArray(saved.points) && saved.points.length === 4) {
       points = saved.points;
       if (btnBase) btnBase.disabled = false;
+      if (btnDetect) btnDetect.disabled = false;
       computeHomographyPureJS();
+      updateUndoPointButton();
       updateCameraStatus();
     }
   } catch (e) {}
@@ -140,12 +179,12 @@ function setMobileCanvasView(view) {
 
 window.addEventListener('DOMContentLoaded', () => {
   try {
-    localStorage.removeItem('darts_calibration_points_v1');
-    localStorage.removeItem('darts_calibration_points_v2');
-    localStorage.removeItem('darts_calibration_points_v3');
-    localStorage.removeItem('darts_calibration_points_v4');
+    ['v1', 'v2', 'v3', 'v4', 'v5'].forEach(v => {
+      localStorage.removeItem('darts_calibration_points_' + v);
+    });
   } catch (e) {}
 
+  ensureUndoPointButton();
   startCamera();
   initGame();
   buildKeypad();
@@ -154,14 +193,9 @@ window.addEventListener('DOMContentLoaded', () => {
   initYoloModel();
 });
 
+// Mantém compatibilidade com onload="onOpenCvReady()" no HTML sem alocar memória nativa
 function onOpenCvReady() {
   cvReady = true;
-  if (points.length === 4) {
-    computeHomographyPureJS();
-    if (btnBase) btnBase.disabled = false;
-  }
-  updateCameraStatus();
-  updateStatus();
 }
 
 function updateCameraStatus() {
@@ -177,7 +211,8 @@ function updateCameraStatus() {
     return;
   }
   if (points.length < 4) {
-    camStatusEl.textContent = `Toque nos 4 pontos da borda: 20, 6, 3, 11 (${points.length}/4)`;
+    const names = ['1: Topo (20)', '2: Direita (6)', '3: Baixo (3)', '4: Esquerda (11)'];
+    camStatusEl.textContent = `Toque no ponto ${names[points.length]} (${points.length}/4)`;
     camStatusEl.className = 'status-badge busy';
     return;
   }
@@ -251,10 +286,10 @@ function attachStream(stream) {
 }
 
 // =========================================================
-// HOMOGRAFIA 100% JAVASCRIPT PURO (ZERO OPENCV / ZERO VAZAMENTO DE RAM)
+// HOMOGRAFIA 100% JAVASCRIPT PURO (ZERO VAZAMENTO DE MEMÓRIA)
 // =========================================================
 
-let homographyH = null; // Matriz 3x3 array de 9 números
+let homographyH = null;
 let invHomographyH = null;
 
 function solveLinearSystem8(A, b) {
@@ -337,19 +372,16 @@ function transformPointWithHomography(x, y) {
   return applyHomography(homographyH, x, y);
 }
 
-// Renderiza o alvo calibrado (warp) usando triângulos afins em Canvas 2D nativo (GPU, 0MB de vazamento)
 function renderWarpedBoardCanvas2D() {
   if (!homographyH || points.length !== 4 || canvasCam.width === 0) return;
 
   ctxWarp.clearRect(0, 0, WARP_SIZE, WARP_SIZE);
 
-  // Calcula o centro do alvo na câmera para dividir em 4 triângulos precisos
   const camCenter = applyHomography(invHomographyH, CENTER, CENTER) || {
     x: (points[0].x + points[1].x + points[2].x + points[3].x) / 4,
     y: (points[0].y + points[1].y + points[2].y + points[3].y) / 4
   };
 
-  // Mapeia os 4 cantos estendidos (incluindo borda preta externa)
   const ext = 1.35;
   const srcQuad = points.map(p => ({
     x: camCenter.x + (p.x - camCenter.x) * ext,
@@ -402,7 +434,7 @@ function drawTexturedTriangle(ctx, img, s0, s1, s2, d0, d1, d2) {
 }
 
 // =========================================================
-// TOQUE E ARRASTO LEVE NAS BOLINHAS (SEM TRAVAR NAVEGADOR)
+// TOQUE E ARRASTO LEVE NAS BOLINHAS
 // =========================================================
 
 let draggingPointIndex = -1;
@@ -449,9 +481,11 @@ canvasCam.addEventListener('pointerdown', (e) => {
 
   if (points.length < 4) {
     points.push(pos);
+    updateUndoPointButton();
     if (points.length === 4) {
       computeHomographyPureJS();
       if (btnBase) btnBase.disabled = false;
+      if (btnDetect) btnDetect.disabled = false;
       saveCalibrationToStorage();
       lastAiDiagnostic = 'IA Pose Ativa! Pode lançar os dardos.';
     }
@@ -480,9 +514,12 @@ function finishDraggingPoint() {
 window.addEventListener('pointerup', finishDraggingPoint);
 window.addEventListener('pointercancel', finishDraggingPoint);
 
-// Auto-calibração 100% JavaScript puro (analisa contraste de borda do círculo sem OpenCV)
+// Auto-calibração roda apenas 1 vez ao abrir (se não houver calibração salva)
+let initialAutoCalibTried = false;
+
 function tryAutoCalibratePureJS() {
-  if (points.length === 4 || canvasCam.width === 0 || canvasCam.height === 0) return;
+  if (initialAutoCalibTried || points.length > 0 || canvasCam.width === 0 || canvasCam.height === 0) return;
+  initialAutoCalibTried = true;
 
   const w = 160;
   const scale = canvasCam.width / w;
@@ -495,7 +532,6 @@ function tryAutoCalibratePureJS() {
   const cx = w / 2;
   const cy = h / 2;
 
-  // Procura o raio de maior contraste entre a fibra clara e o aro preto externo
   const minR = Math.min(w, h) * 0.22;
   const maxR = Math.min(w, h) * 0.48;
   let bestR = 0;
@@ -533,7 +569,7 @@ function tryAutoCalibratePureJS() {
     }
   }
 
-  if (bestEdgeScore > 32 && bestR > 0) {
+  if (bestEdgeScore > 34 && bestR > 0) {
     const realCx = cx * scale;
     const realCy = cy * scale;
     const realR = bestR * scale * 0.80;
@@ -547,8 +583,10 @@ function tryAutoCalibratePureJS() {
 
     computeHomographyPureJS();
     if (btnBase) btnBase.disabled = false;
+    if (btnDetect) btnDetect.disabled = false;
+    updateUndoPointButton();
     saveCalibrationToStorage();
-    lastAiDiagnostic = 'Alvo calibrado! Arraste os pontos se precisar ajustar.';
+    lastAiDiagnostic = 'Alvo pré-calibrado! Arraste os pontos se precisar ajustar.';
     updateCameraStatus();
   }
 }
@@ -608,13 +646,11 @@ function processLoop() {
 
   frameSkip++;
 
-  // Tenta auto-calibrar em JS puro a cada 20 frames (zero peso)
-  if (points.length < 4 && video.readyState >= 2 && draggingPointIndex === -1 && frameSkip % 20 === 0) {
+  if (!initialAutoCalibTried && points.length === 0 && video.readyState >= 2 && frameSkip === 30) {
     tryAutoCalibratePureJS();
   }
 
-  // Renderiza o Alvo Calibrado em Canvas 2D nativo a cada 6 frames (leve, 0MB RAM)
-  if (homographyH && points.length === 4 && video.readyState >= 2 && frameSkip % 6 === 0) {
+  if (homographyH && points.length === 4 && video.readyState >= 2 && frameSkip % 8 === 0) {
     renderWarpedBoardCanvas2D();
   }
 
@@ -659,6 +695,8 @@ btnBase.addEventListener('click', () => {
   computeHomographyPureJS();
   detectedTips = [];
   registeredCamTips = [];
+  lastCandidateTip = null;
+  yoloStableCount = 0;
   btnDetect.disabled = false;
   saveCalibrationToStorage();
 
@@ -944,6 +982,7 @@ btnReset.addEventListener('click', () => {
   btnDetect.disabled = true;
   ctxWarp.clearRect(0, 0, WARP_SIZE, WARP_SIZE);
 
+  updateUndoPointButton();
   setMobileCanvasView('cam');
   updateCameraStatus();
   updateStatus();
@@ -1002,7 +1041,7 @@ function manualHit(baseNum, mult) {
 }
 
 // =========================================================
-// MOTOR DE IA YOLOv8n-pose (KEYPOINT DETECTION 416x416)
+// MOTOR DE IA YOLOv8n-pose (SEM MEMÓRIA PARALELA PARA NÃO FECHAR O NAVEGADOR)
 // =========================================================
 
 const YOLO_SIZE = 416;
@@ -1011,7 +1050,6 @@ aiCanvas.width = YOLO_SIZE;
 aiCanvas.height = YOLO_SIZE;
 const aiCtx = aiCanvas.getContext('2d', { willReadFrequently: true });
 
-// Buffers pré-alocados (reutilizados a cada frame para zero lixo na memória RAM)
 const float32Buffer = new Float32Array(3 * YOLO_SIZE * YOLO_SIZE);
 
 async function initYoloModel() {
@@ -1019,12 +1057,15 @@ async function initYoloModel() {
   try {
     lastAiDiagnostic = 'Carregando IA Pose (416x416)...';
     updateCameraStatusText(lastAiDiagnostic, 'busy');
+
+    // Desativa proxy worker e threads extras que multiplicam o uso de RAM no Android Chrome
     ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/';
     ort.env.wasm.numThreads = 1;
+    ort.env.wasm.proxy = false;
 
-    // Usa WASM puro estável (evita crash de contexto WebGL no Chrome Android)
     yoloSession = await ort.InferenceSession.create('./best.onnx', {
-      executionProviders: ['wasm']
+      executionProviders: ['wasm'],
+      graphOptimizationLevel: 'basic'
     });
 
     lastAiDiagnostic = points.length === 4
@@ -1042,7 +1083,7 @@ function scheduleNextYoloFrame() {
   setTimeout(async () => {
     await runYoloFrame(false);
     scheduleNextYoloFrame();
-  }, 450);
+  }, 650);
 }
 
 function updateCameraStatusText(msg, type) {
